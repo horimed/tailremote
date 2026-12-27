@@ -2044,3 +2044,119 @@ body.touch-mode #viewer:has(#mouseDock:not([hidden]):not(.dock-hidden)) #transfe
     transition-delay: 0s !important;
   }
 }
+
+/* Clean remote-viewing mode: hide the host's own overlays while a stream is active. */
+body.clean-view #toolbar,
+body.clean-view #revealBar,
+body.clean-view #statsHud,
+body.clean-view #transferStack,
+body.clean-view #dropDock,
+body.clean-view #dropCursorBadge,
+body.clean-view #mouseDock {
+  display: none !important;
+}
+body.clean-view #connection {
+  z-index: 20;
+  background: #000;
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+body.clean-view .connectionCard {
+  min-width: 0;
+  max-width: 340px;
+  padding: 0;
+  gap: 10px;
+  color: #e4e4e7;
+  background: transparent;
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+  border-color: transparent;
+  border-radius: 0;
+  box-shadow: none;
+  transform: none;
+}
+body.clean-view .connectionCard:has(.authForm:not([hidden])) {
+  width: auto;
+  min-width: 0;
+  padding: 0;
+  transform: none;
+}
+body.clean-view #connection.failed .connectionCard {
+  border-color: transparent;
+}
+body.clean-view #connectionTitle {
+  font-weight: 400;
+  color: #d4d4d8;
+}
+body.clean-view .connectionBadge {
+  display: none;
+}
+body.clean-view .connectionActions button {
+  background: transparent;
+  border-color: rgba(255, 255, 255, 0.2);
+  color: #d4d4d8;
+}
+#endRemote {
+  display: none;
+  position: absolute;
+  top: max(12px, env(safe-area-inset-top));
+  right: max(12px, env(safe-area-inset-right));
+  z-index: 30;
+  align-items: center;
+  gap: 6px;
+  height: 40px;
+  padding: 0 14px;
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  border-radius: 999px;
+  background: rgba(18, 18, 22, 0.58);
+  color: #fff;
+  font: inherit;
+  font-size: 13px;
+  line-height: 1;
+  -webkit-backdrop-filter: blur(8px);
+  backdrop-filter: blur(8px);
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+  user-select: none;
+  cursor: pointer;
+}
+body.clean-view #endRemote {
+  display: inline-flex;
+}
+#endRemote:active {
+  background: rgba(190, 48, 48, 0.82);
+}
+#endRemote .reconnectIcon {
+  display: none;
+}
+#endRemote.is-reconnect .endIcon {
+  display: none;
+}
+#endRemote.is-reconnect .reconnectIcon {
+  display: block;
+}
+#endRemote.is-reconnect:active {
+  background: rgba(48, 120, 190, 0.82);
+}
+#endRemote svg {
+  width: 16px;
+  height: 16px;
+  flex: none;
+}
+body.clean-view .connectionBrand {
+  display: none;
+}
+/* Keep the touch keyboard reachable in clean viewing mode. */
+body.clean-view #dockKeyboard:not([hidden]) {
+  display: grid !important;
+  left: auto;
+  right: max(12px, env(safe-area-inset-right));
+  bottom: calc(max(12px, env(safe-area-inset-bottom)) + 16px);
+  transform: translate3d(0, 0, 0) scale(1);
+}
+body.clean-view #dockKeyboard.dock-hidden {
+  transform: translate3d(0, 18px, 0) scale(0.86);
+}
+body.clean-view #dockKeyboard:active {
+  transform: translate3d(0, 0, 0) scale(0.94);
+}

@@ -584,6 +584,8 @@ export function initOverlay({
 
   const showConnection = (title, failed = false, aiDiag = null) => {
     if (hostUpdating) return;
+    // Clean mode stays on for every overlay state in this viewer.
+    document.body.classList.add('clean-view');
     const seq = ++connectionShowSeq;
     clearPlaybackResume();
     $('connectionSub').hidden = true;

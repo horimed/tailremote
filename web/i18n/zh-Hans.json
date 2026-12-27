@@ -53,6 +53,7 @@
   "conn.activeOtherTab": "此显示器已在另一个标签页中打开。",
   "conn.directionSwitched": "控制权已切换至对方桌面。",
   "conn.lost": "连接已断开。",
+  "conn.ended": "已结束远程会话。",
   "unlock.title": "解锁桌面",
   "unlock.password": "密码",
   "unlock.submit": "解锁",
