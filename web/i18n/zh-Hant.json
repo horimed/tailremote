@@ -49,6 +49,7 @@
   "conn.activeOtherTab": "此顯示器已在另一個分頁中開啟。",
   "conn.directionSwitched": "控制權已切換至對方桌面。",
   "conn.lost": "連線已中斷。",
+  "conn.ended": "已結束遠端工作階段。",
   "unlock.title": "解鎖桌面",
   "unlock.password": "密碼",
   "unlock.submit": "解鎖",

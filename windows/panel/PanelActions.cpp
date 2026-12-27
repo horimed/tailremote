@@ -387,7 +387,7 @@ bool openUrl(const std::wstring &url, bool appMode) {
     const std::wstring defaultExe = queryDefaultHttpsExe();
     if (appMode) {
         if (auto browser = resolveAppModeBrowser(defaultExe, findInstalledBrowser); !browser.empty()) {
-            const std::wstring arg = L"--app=" + url;
+            const std::wstring arg = L"--start-fullscreen --app=" + url;
             if ((INT_PTR)ShellExecuteW(window, L"open", browser.c_str(), arg.c_str(), nullptr, SW_SHOWNORMAL) > 32)
                 return true;
         }

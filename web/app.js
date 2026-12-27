@@ -225,6 +225,7 @@ function startViewer() {
     !document.fullscreenElement &&
     (window.matchMedia('(display-mode: fullscreen)').matches ||
       (window.innerWidth >= screen.width - 2 && window.innerHeight >= screen.availHeight - 2));
+  const setCleanView = (on) => document.body.classList.toggle('clean-view', Boolean(on));
   const syncFullscreenButton = () => {
     const active = Boolean(document.fullscreenElement);
     const hideFull = !document.fullscreenEnabled || isMacStandalone() || (!active && isOsFullscreen());
@@ -238,9 +239,15 @@ function startViewer() {
     const active = Boolean(document.fullscreenElement);
     syncFullscreenButton();
     refreshBadges();
-    if (active) navigator.keyboard?.lock?.()?.catch?.(() => {});
-    else {
+    // Clean mode is permanent for this viewer: the original TailRemote UI
+    // must stay hidden while connecting, connected, reconnecting and ended.
+    setCleanView(true);
+    if (active) {
+      navigator.keyboard?.lock?.()?.catch?.(() => {});
+      screen.orientation?.lock?.('landscape')?.catch?.(() => {});
+    } else {
       navigator.keyboard?.unlock?.();
+      screen.orientation?.unlock?.();
       input?.releaseAll?.();
     }
   });
@@ -253,9 +260,74 @@ function startViewer() {
   syncFullscreenButton();
   $('full').onclick = async () => {
     if (document.fullscreenElement) await document.exitFullscreen();
-    else if (!isMacStandalone() && !isOsFullscreen()) await $('viewer').requestFullscreen();
+    else if (!isMacStandalone() && !isOsFullscreen()) {
+      try {
+        await $('viewer').requestFullscreen({ navigationUI: 'hide' });
+      } catch {
+        await $('viewer').requestFullscreen().catch(() => {});
+      }
+    }
     stage.focus({ preventScroll: true });
   };
+
+  // Enter full screen automatically once the remote desktop is on screen. A
+  // first-frame attempt usually has no user activation, so keep a one-shot
+  // gesture fallback armed until the browser accepts the request.
+  let autoFullscreenStarted = false;
+  let autoFullscreenPending = false;
+  let autoFullscreenGestureArmed = false;
+  function detachAutoFullscreenGesture() {
+    if (!autoFullscreenGestureArmed) return;
+    autoFullscreenGestureArmed = false;
+    window.removeEventListener('pointerdown', onAutoFullscreenGesture, true);
+    window.removeEventListener('touchend', onAutoFullscreenGesture, true);
+    window.removeEventListener('click', onAutoFullscreenGesture, true);
+    window.removeEventListener('keydown', onAutoFullscreenGesture, true);
+  }
+  function onAutoFullscreenGesture() {
+    tryAutoFullscreen();
+  }
+  function tryAutoFullscreen() {
+    if (!autoFullscreenPending || document.fullscreenElement) return;
+    if (!document.fullscreenEnabled || isMacStandalone() || isOsFullscreen()) {
+      autoFullscreenPending = false;
+      detachAutoFullscreenGesture();
+      return;
+    }
+    const request = $('viewer').requestFullscreen?.();
+    if (!request) {
+      autoFullscreenPending = false;
+      detachAutoFullscreenGesture();
+      return;
+    }
+    request.then(
+      () => {
+        autoFullscreenPending = false;
+        detachAutoFullscreenGesture();
+      },
+      () => {
+        // Fullscreen API needs a user gesture; wait for the next tap or key.
+        if (!autoFullscreenPending || autoFullscreenGestureArmed) return;
+        autoFullscreenGestureArmed = true;
+        window.addEventListener('pointerdown', onAutoFullscreenGesture, true);
+        window.addEventListener('touchend', onAutoFullscreenGesture, true);
+        window.addEventListener('click', onAutoFullscreenGesture, true);
+        window.addEventListener('keydown', onAutoFullscreenGesture, true);
+      },
+    );
+  }
+  document.addEventListener('fullscreenchange', () => {
+    if (!document.fullscreenElement) return;
+    autoFullscreenPending = false;
+    detachAutoFullscreenGesture();
+  });
+  setCleanView(true);
+  if (touchViewer) {
+    // Arm immediately so the first tap on the page enters full screen, even
+    // while the remote desktop is still connecting.
+    autoFullscreenPending = true;
+    tryAutoFullscreen();
+  }
 
   let hasPlayedFirstFrame = false;
   let initialHideUntil = 0;
@@ -505,6 +577,13 @@ function startViewer() {
     refreshSound,
     scheduleHide,
     onFirstFrame: () => {
+      if (!document.fullscreenElement && (touchViewer || !autoFullscreenStarted)) {
+        autoFullscreenStarted = true;
+        autoFullscreenPending = true;
+        tryAutoFullscreen();
+      }
+      // Clean mode is permanent for this viewer, including reconnects.
+      setCleanView(true);
       if (!hasPlayedFirstFrame) {
         hasPlayedFirstFrame = true;
         initialHideUntil = performance.now() + 2800;
@@ -533,9 +612,53 @@ function startViewer() {
     reveal();
     if (e?.detail > 0) restoreStageFocus($('revealBar'));
   };
+  const reconnectFromGesture = () => {
+    if (touchViewer && !document.fullscreenElement && !isOsFullscreen() && !isMacStandalone()) {
+      autoFullscreenPending = true;
+      tryAutoFullscreen();
+    }
+  };
+  const endRemoteButton = $('endRemote');
+  const endRemoteLabel = $('endRemoteLabel');
+  let endRemoteIsReconnect = false;
+  const setEndRemoteMode = (reconnect) => {
+    endRemoteIsReconnect = Boolean(reconnect);
+    endRemoteButton.classList.toggle('is-reconnect', endRemoteIsReconnect);
+    const label = endRemoteIsReconnect ? t('conn.reconnect') : '结束';
+    endRemoteLabel.textContent = label;
+    endRemoteButton.setAttribute('aria-label', label);
+    endRemoteButton.title = label;
+  };
+  endRemoteButton.onclick = (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    if (endRemoteIsReconnect) {
+      reconnectFromGesture();
+      setEndRemoteMode(false);
+      load();
+      return;
+    }
+    session.setSuppressAutoReconnect(true);
+    session.stopSession();
+    // Close the tab when the browser allows it (script-opened windows/PWAs).
+    try { window.close(); } catch {}
+    // Browsers refuse window.close() on ordinary tabs. Do not fall back to
+    // about:blank or the original TailRemote UI: leave a clean ended screen.
+    setTimeout(() => {
+      if (document.hidden) return;
+      if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
+      setCleanView(true);
+      overlay.showConnection(t('conn.ended'), true);
+      $('reconnect').hidden = true;
+      setEndRemoteMode(true);
+    }, 250);
+  };
   $('switchDirection').onclick = () => session.connect(true);
   $('keepDirection').onclick = () => overlay.showConnection(t('conn.kept'), true);
-  $('reconnect').onclick = load;
+  $('reconnect').onclick = () => {
+    reconnectFromGesture();
+    load();
+  };
   $('dataSaverButton').onclick = () => {
     if (overlay.hostUpdating || !display || !prefs) return;
     session.resetStartupRecovery();

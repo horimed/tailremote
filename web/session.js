@@ -168,7 +168,8 @@ export function initSession({
     session.pc.close();
     if (deleteRemote && id) {
       const path = '/api/sessions/' + encodeURIComponent(id);
-      fetch(path, { method: 'DELETE', keepalive: pageExit }).catch(() => {});
+      // Keep the DELETE alive when the user ends the session and closes the tab.
+      fetch(path, { method: 'DELETE', keepalive: true }).catch(() => {});
     }
   }
   function stopSession({ deleteRemote = true } = {}) {
