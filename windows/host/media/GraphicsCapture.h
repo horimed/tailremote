@@ -107,7 +107,11 @@ class GraphicsCapture {
     using ICaptureFrame = ABI::Windows::Graphics::Capture::IDirect3D11CaptureFrame;
     using ICaptureSession = ABI::Windows::Graphics::Capture::IGraphicsCaptureSession;
     using ICaptureSession2 = ABI::Windows::Graphics::Capture::IGraphicsCaptureSession2;
-    using ICaptureSession3 = ABI::Windows::Graphics::Capture::IGraphicsCaptureSession3;
+    // Declared locally so older Windows SDKs without the Windows 11 capture headers still build.
+    struct __declspec(uuid("F2CDD966-22AE-5EA1-9596-3A289344C3BE")) ICaptureSession3 : public IInspectable {
+        virtual HRESULT STDMETHODCALLTYPE get_IsBorderRequired(boolean* value) = 0;
+        virtual HRESULT STDMETHODCALLTYPE put_IsBorderRequired(boolean value) = 0;
+    };
     struct __declspec(uuid("67C0EA62-1F85-5061-925A-239BE0AC09CB")) ICaptureSession5 : public IInspectable {
         virtual HRESULT STDMETHODCALLTYPE get_MinUpdateInterval(ABI::Windows::Foundation::TimeSpan* value) = 0;
         virtual HRESULT STDMETHODCALLTYPE put_MinUpdateInterval(ABI::Windows::Foundation::TimeSpan value) = 0;

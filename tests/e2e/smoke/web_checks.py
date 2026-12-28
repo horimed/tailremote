@@ -229,6 +229,9 @@ def run_touch_cursor_pulse_check(
             "Page.addScriptToEvaluateOnNewDocument",
             {
                 "source": """(() => {
+                  try {
+                    localStorage.setItem('tailremote.display.touch-1', JSON.stringify({ touch: 'mouse', touchModeVersion: 2 }));
+                  } catch {}
                   window.__touchBtnEvents = [];
                   RTCPeerConnection.prototype.createOffer = () => new Promise(() => {});
                   const origCreateDC = RTCPeerConnection.prototype.createDataChannel;
@@ -480,10 +483,10 @@ def run_direct_touch_pan_and_drag_check(
         cdp.evaluate("document.getElementById('mouseButton').click()", sid)
         wait_until(
             lambda: cdp.evaluate(
-                "document.getElementById('mouseButton').getAttribute('aria-pressed') === 'false' && document.getElementById('touchCursor').hidden",
+                "document.getElementById('mouseButton').getAttribute('aria-pressed') === 'false' && !document.getElementById('touchCursor').hidden",
                 sid,
             ),
-            "Timed out switching mobile viewer to Direct mode",
+            "Timed out waiting for default Direct mode with visible touchCursor",
         )
 
         def video_rect() -> dict[str, float]:

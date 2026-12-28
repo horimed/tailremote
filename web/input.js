@@ -330,8 +330,8 @@ export function installInput({ stage, zoom, touchViewer, touchCursor, softKeyboa
                   clientY < viewport.top || clientY >= viewport.top + viewport.height)) return null;
     if (!crop && (clientX < frame.left || clientX > frame.left + frame.width ||
                   clientY < frame.top || clientY > frame.top + frame.height)) return null;
-    const x = (clientX - frame.left) / Math.max(1, frame.width - 1),
-      y = (clientY - frame.top) / Math.max(1, frame.height - 1);
+    const x = (clientX - frame.left) / Math.max(1, frame.width),
+      y = (clientY - frame.top) / Math.max(1, frame.height);
     return { x: clamp(x), y: clamp(y) };
   }
   function pointer(action, button, flags = 0, detail = 0, direct = false, resetBuffer = !direct) {

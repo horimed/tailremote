@@ -1,5 +1,10 @@
 #include "PanelInternal.h"
 
+// Windows 11 SDK dwmapi.h defines this; keep older SDKs building.
+#ifndef DWMWA_COLOR_DEFAULT
+#define DWMWA_COLOR_DEFAULT 0xFFFFFFFF
+#endif
+
 namespace panel_ui {
 
 ThemeState theme{};

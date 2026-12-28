@@ -97,8 +97,9 @@ export function installTouchInput({
   function renderCursor() {
     if (!touchViewer || !touchCursor) return;
     const { frame, viewport } = zoom;
-    const visible = Boolean(!hardwarePointer && mode() !== 'direct' && frame && viewport);
+    const visible = Boolean(!hardwarePointer && frame && viewport);
     touchCursor.hidden = !visible;
+    stage.classList.toggle('touch-cursor-visible', visible);
     if (!visible) {
       if (mouseDock?.classList.contains('cursor-under')) mouseDock.classList.remove('cursor-under');
       if (statsHud?.classList.contains('cursor-near')) statsHud.classList.remove('cursor-near');
@@ -563,12 +564,17 @@ export function installTouchInput({
         ));
         if (previous?.holdReady) renderCursor();
         gesture.target = direct ? pointAt(p.x, p.y) : state.pos;
-        if (gesture.target) state.pos = gesture.target;
+        if (gesture.target) {
+          state.pos = gesture.target;
+          renderCursor();
+        }
       } else {
         if (direct) {
           gesture.target = pointAt(p.x, p.y);
           if (!gesture.target) return;
           state.pos = gesture.target;
+          renderCursor();
+          if (!zoom.isZoomed && zoom.keyboardInset <= 0) pointer('move', 0, modifiers());
         } else {
           moveMouse(0, 0);
           pointer('move', 0, modifiers());
@@ -658,7 +664,9 @@ export function installTouchInput({
           g.last = p;
           return;
         }
-        if (g.kind === 'pan' || (g.direct && !g.drag)) {
+        // At 1x a single direct finger tracks the pointer absolutely instead of panning.
+        const directTrack = g.direct && g.count === 1 && !g.drag && !zoom.isZoomed && zoom.keyboardInset <= 0;
+        if (g.kind === 'pan' || (g.direct && !g.drag && !directTrack)) {
           zoom.panBy(dx, dy, g.direct && g.count === 1);
           if (g.direct && g.count === 1) trackVelocity(g, dx, dy);
         } else {

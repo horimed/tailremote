@@ -48,9 +48,9 @@ if(MSVC)
     $<$<AND:$<CONFIG:Release>,$<NOT:${_tv_is_setup_target}>>:/LTCG>
     $<$<CONFIG:Release>:/INCREMENTAL:NO>
     $<$<CONFIG:Release>:/DEBUG:NONE>
-    $<$<CONFIG:Release>:/EMITTOOLVERSIONINFO:NO>
+    $<$<AND:$<CONFIG:Release>,$<CXX_COMPILER_ID:MSVC>>:/EMITTOOLVERSIONINFO:NO>
     $<$<CONFIG:Release>:/Brepro>
-    $<$<CONFIG:Release>:/NOCOFFGRPINFO>
+    $<$<AND:$<CONFIG:Release>,$<CXX_COMPILER_ID:MSVC>>:/NOCOFFGRPINFO>
   )
   set(CMAKE_STATIC_LINKER_FLAGS_RELEASE "${CMAKE_STATIC_LINKER_FLAGS_RELEASE} /LTCG")
 endif()
