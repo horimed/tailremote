@@ -9,6 +9,7 @@ using System.Net;
 using System.Net.Sockets;
 using System.Reflection;
 using System.Text;
+using System.Text.RegularExpressions;
 using System.Threading;
 using System.Windows.Forms;
 
@@ -668,6 +669,7 @@ namespace TailRemoteViewer
         private RoundedPanel inputPanel;
         private Image logoImage;
         private Rectangle logoRect;
+        private volatile int connectGeneration;
 
         public MainForm(string[] args)
         {
@@ -729,7 +731,7 @@ namespace TailRemoteViewer
             hostBox.BackColor = Color.FromArgb(11, 29, 49);
             hostBox.ForeColor = Color.FromArgb(232, 242, 255);
             hostBox.Font = new Font("Microsoft YaHei UI", 12.5F);
-            hostBox.Text = autoHost != null ? autoHost : "";
+            hostBox.Text = autoHost != null ? autoHost : (LoadSavedHost() ?? "");
             inputPanel.Controls.Add(hostBox);
 
             placeholderLabel = new Label();
@@ -874,6 +876,45 @@ namespace TailRemoteViewer
             placeholderLabel.Visible = hostBox.Text.Length == 0 && !hostBox.Focused;
         }
 
+        private static IEnumerable<string> SavedHostFiles()
+        {
+            string exeDir = null;
+            try { exeDir = Path.GetDirectoryName(Assembly.GetExecutingAssembly().Location); } catch { }
+            yield return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "TailRemoteViewer", "last-host.txt");
+            if (!string.IsNullOrEmpty(exeDir)) yield return Path.Combine(exeDir, "last-host.txt");
+            yield return Path.Combine(Path.GetTempPath(), "TailRemoteViewer", "last-host.txt");
+        }
+
+        private static string LoadSavedHost()
+        {
+            foreach (string path in SavedHostFiles())
+            {
+                try
+                {
+                    if (!File.Exists(path)) continue;
+                    string value = File.ReadAllText(path, Encoding.UTF8).Trim();
+                    if (value.Length > 0) return value;
+                }
+                catch { }
+            }
+            return null;
+        }
+
+        private static void SaveSavedHost(string host)
+        {
+            if (string.IsNullOrEmpty(host)) return;
+            foreach (string path in SavedHostFiles())
+            {
+                try
+                {
+                    Directory.CreateDirectory(Path.GetDirectoryName(path));
+                    File.WriteAllText(path, host, new UTF8Encoding(false));
+                    return;
+                }
+                catch { }
+            }
+        }
+
         private static bool ParseTarget(string input, out string hostPort, out string origin, out string error)
         {
             hostPort = null;
@@ -988,15 +1029,21 @@ namespace TailRemoteViewer
                 server.Dispose();
                 server = null;
             }
+            connectGeneration++;
             string hostPort, origin, error;
             if (!ParseTarget(hostBox.Text, out hostPort, out origin, out error))
             {
-                MessageBox.Show(this, error, Text, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                statusLabel.ForeColor = Color.FromArgb(255, 190, 120);
+                statusLabel.Text = error;
                 return;
             }
+            SaveSavedHost(hostBox.Text.Trim());
             string token = DirectToken;
             connectButton.Enabled = false;
+            hostBox.Enabled = false;
+            statusLabel.ForeColor = Color.FromArgb(200, 220, 240);
             statusLabel.Text = "正在启动本地服务…";
+            bool watching = false;
             try
             {
                 Program.WriteLog("Connect: target=" + hostPort + " token=" + token);
@@ -1006,13 +1053,24 @@ namespace TailRemoteViewer
                 Program.WriteLog("Connect: proxy listening at " + s.LocalOrigin);
                 string url = s.LocalOrigin + "/t/" + Uri.EscapeDataString(token);
                 currentUrl = url;
-                statusLabel.Text = "本地服务：" + s.LocalOrigin + "  →  " + hostPort;
-                if (!noBrowser) LaunchBrowser(url);
-                if (!noBrowser)
+                if (noBrowser)
                 {
-                    Hide();
-                    tray.ShowBalloonTip(1500, "已打开查看器", "程序在后台运行，右击托盘图标可重新打开或退出。", ToolTipIcon.Info);
+                    statusLabel.Text = "本地服务已启动：" + s.LocalOrigin;
+                    return;
                 }
+                HashSet<string> initialIds = QueryConnectedSessionIds(s.LocalOrigin, token);
+                statusLabel.Text = "正在打开远程桌面…";
+                TopMost = true;
+                BringToFront();
+                Activate();
+                LaunchBrowser(url);
+                int generation = connectGeneration;
+                watching = true;
+                statusLabel.Text = "正在等待远程桌面连接…";
+                string hostLabel = hostPort;
+                int portColon = hostLabel.LastIndexOf(':');
+                if (portColon > 0) hostLabel = hostLabel.Substring(0, portColon);
+                StartConnectWatcher(generation, token, s.LocalOrigin, hostLabel, initialIds);
             }
             catch (Exception ex)
             {
@@ -1022,13 +1080,118 @@ namespace TailRemoteViewer
                     server.Dispose();
                     server = null;
                 }
-                MessageBox.Show(this, "启动失败：" + ex.Message, Text, MessageBoxButtons.OK, MessageBoxIcon.Error);
-                statusLabel.Text = "启动失败";
+                TopMost = false;
+                connectButton.Enabled = true;
+                hostBox.Enabled = true;
+                statusLabel.ForeColor = Color.FromArgb(255, 190, 120);
+                statusLabel.Text = "连接失败：" + ex.Message;
             }
             finally
             {
-                connectButton.Enabled = true;
+                if (!watching)
+                {
+                    connectButton.Enabled = true;
+                    hostBox.Enabled = true;
+                }
             }
+        }
+
+        private static HashSet<string> QueryConnectedSessionIds(string localOrigin, string token)
+        {
+            HashSet<string> ids = new HashSet<string>();
+            try
+            {
+                HttpWebRequest req = (HttpWebRequest)WebRequest.Create(localOrigin + "/api/status");
+                req.Proxy = null;
+                req.Timeout = 2500;
+                req.ReadWriteTimeout = 2500;
+                req.Headers[HttpRequestHeader.Cookie] = "tr_direct=" + token;
+                using (HttpWebResponse resp = (HttpWebResponse)req.GetResponse())
+                using (StreamReader reader = new StreamReader(resp.GetResponseStream(), Encoding.UTF8))
+                {
+                    string body = reader.ReadToEnd();
+                    MatchCollection matches = Regex.Matches(body,
+                        "\"id\"\\s*:\\s*\"([^\"]+)\"\\s*,\\s*\"direct\"\\s*:\\s*(?:true|false)\\s*,\\s*\"connectionState\"\\s*:\\s*\"connected\"");
+                    foreach (Match match in matches)
+                    {
+                        if (match.Groups.Count > 1) ids.Add(match.Groups[1].Value);
+                    }
+                }
+            }
+            catch { }
+            return ids;
+        }
+
+        private void StartConnectWatcher(int generation, string token, string localOrigin, string targetLabel, HashSet<string> initialIds)
+        {
+            Thread watcher = new Thread(delegate()
+            {
+                DateTime started = DateTime.UtcNow;
+                while (generation == connectGeneration)
+                {
+                    HashSet<string> connected = QueryConnectedSessionIds(localOrigin, token);
+                    bool hasNewSession = false;
+                    foreach (string id in connected)
+                    {
+                        if (!initialIds.Contains(id)) { hasNewSession = true; break; }
+                    }
+                    double elapsed = (DateTime.UtcNow - started).TotalSeconds;
+                    if (hasNewSession)
+                    {
+                        PostToUi(delegate
+                        {
+                            if (generation != connectGeneration) return;
+                            connectGeneration++;
+                            connectButton.Enabled = true;
+                            hostBox.Enabled = true;
+                            statusLabel.ForeColor = Color.FromArgb(140, 235, 180);
+                            statusLabel.Text = "连接成功，正在进入远程桌面…";
+                            Program.WriteLog("Connect: session established after " + elapsed.ToString("0.0") + "s");
+                            TopMost = false;
+                            Hide();
+                            tray.ShowBalloonTip(1500, "已连接", "程序在后台运行，右击托盘图标可重新打开或退出。", ToolTipIcon.Info);
+                        });
+                        return;
+                    }
+                    if (elapsed >= 30)
+                    {
+                        PostToUi(delegate
+                        {
+                            if (generation != connectGeneration) return;
+                            connectGeneration++;
+                            connectButton.Enabled = true;
+                            hostBox.Enabled = true;
+                            statusLabel.ForeColor = Color.FromArgb(255, 170, 150);
+                            statusLabel.Text = "连接失败：30 秒内未建立远程桌面连接，请检查 IP、Direct 服务及网络";
+                            Program.WriteLog("Connect: timeout");
+                        });
+                        return;
+                    }
+                    string text = "正在连接 " + targetLabel + "… " + ((int)elapsed) + " 秒";
+                    PostToUi(delegate
+                    {
+                        if (generation != connectGeneration) return;
+                        statusLabel.ForeColor = Color.FromArgb(200, 220, 240);
+                        statusLabel.Text = text;
+                    });
+                    Thread.Sleep(500);
+                }
+            });
+            watcher.IsBackground = true;
+            watcher.Start();
+        }
+
+        private void PostToUi(MethodInvoker action)
+        {
+            if (IsDisposed) return;
+            try
+            {
+                BeginInvoke(new MethodInvoker(delegate
+                {
+                    if (!IsDisposed) action();
+                }));
+            }
+            catch { }
         }
 
         private void ShowFromTray()
@@ -1048,6 +1211,8 @@ namespace TailRemoteViewer
                 tray.ShowBalloonTip(1500, "TailRemote 查看器", "程序仍在后台运行，右击托盘图标可退出。", ToolTipIcon.Info);
                 return;
             }
+            connectGeneration++;
+            TopMost = false;
             if (server != null)
             {
                 server.Dispose();
