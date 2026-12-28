@@ -43,7 +43,7 @@ function measureViewerHz() {
 const DEFAULTS = {
   dataSaver: false,
   audio: true,
-  touch: 'mouse',
+  touch: 'direct',
   view: 'fit',
   hud: false,
 };
@@ -56,9 +56,11 @@ function startViewer() {
   const debugCodec = codecQuery === 'h264' ? 'H264' : codecQuery === 'h265' ? 'H265' : 'auto';
   document.body.classList.add('view-mode');
   const video = $('screen');
+  // Touch-capable devices stay in touch mode even when a mouse/trackpad is primary (e.g. Windows touch PCs).
   const touchViewer =
     matchMedia('(pointer: coarse)').matches ||
-    (navigator.maxTouchPoints > 0 && matchMedia('(max-width: 1024px)').matches && !matchMedia('(pointer: fine)').matches);
+    matchMedia('(any-pointer: coarse)').matches ||
+    navigator.maxTouchPoints > 0;
   const phoneViewer = touchViewer && Math.min(screen.width, screen.height) < 600;
   document.body.classList.toggle('touch-mode', touchViewer);
   $('viewer').hidden = false;
@@ -462,6 +464,8 @@ function startViewer() {
       if (parsed && typeof parsed === 'object') saved = parsed;
     } catch {}
     prefs = Object.fromEntries(Object.entries(DEFAULTS).map(([key, value]) => [key, saved[key] ?? value]));
+    // Touch input is always absolute (finger-down moves the cursor to that point); never restore trackpad-relative mode.
+    prefs.touch = 'direct';
     if (saved.dataSaver === undefined) {
       const oldBitrate = String(saved.maxBitrate ?? '');
       prefs.dataSaver = oldBitrate === '1' || oldBitrate === '6' || (typeof saved.fps === 'number' && saved.fps <= 30);
@@ -723,7 +727,7 @@ function startViewer() {
     stage,
     touchCursor: $('touchCursor'),
     softKeyboard: $('softKeyboard'),
-    mode: () => (prefs?.touch === 'direct' ? 'direct' : 'mouse'),
+    mode: () => 'direct',
     getHost,
     getSwapCtrlCmd,
     send: (data) => getCurrent()?.sendInput(data) ?? false,
