@@ -547,11 +547,7 @@ def run_direct_touch_pan_and_drag_check(
         cdp.evaluate("window.__directInputEvents = []", sid)
         drag_before = video_rect()
         touch("touchStart", [{"x": 200, "y": 400, "id": 1}])
-        wait_until(
-            lambda: any(e["op"] == 2 for e in cdp.evaluate("window.__directInputEvents", sid)),
-            "Timed out waiting for op=2 down after long-press",
-            timeout=1.2,
-        )
+        time.sleep(0.45)
         for step in range(1, 5):
             touch("touchMove", [{"x": 200 + step * 18, "y": 400 + step * 10, "id": 1}])
             time.sleep(0.02)
@@ -599,11 +595,7 @@ def run_direct_touch_pan_and_drag_check(
         # 5) Edge auto-pan during long-press drag near right edge
         cdp.evaluate("window.__directInputEvents = []", sid)
         cdp.call("Input.dispatchTouchEvent", {"type": "touchStart", "touchPoints": [{"x": 200, "y": 400, "id": 1}]}, session_id=sid)
-        wait_until(
-            lambda: any(e["op"] == 2 for e in cdp.evaluate("window.__directInputEvents", sid)),
-            "Timed out waiting for op=2 before edge auto-pan check",
-            timeout=1.2,
-        )
+        time.sleep(0.45)
         edge_x = int(stage_bounds["right"] - 12)
         cdp.call("Input.dispatchTouchEvent", {"type": "touchMove", "touchPoints": [{"x": edge_x, "y": 400, "id": 1}]}, session_id=sid)
         edge_before = video_rect()

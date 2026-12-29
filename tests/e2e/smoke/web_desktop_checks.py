@@ -301,7 +301,12 @@ DIRECT_TOUCH_INIT_SCRIPT = """(() => {
                 ? new Uint8Array(data)
                 : null;
           if (u8 && u8.length >= 1 && u8[0] >= 1 && u8[0] <= 7) {
-            window.__directInputEvents.push({ op: u8[0], button: u8.length >= 3 ? u8[2] : 0 });
+            const event = { op: u8[0], button: u8.length >= 3 ? u8[2] : 0 };
+            if ((u8[0] === 2 || u8[0] === 3) && u8.length >= 11) {
+              event.x = u8[3] | (u8[4] << 8);
+              event.y = u8[5] | (u8[6] << 8);
+            }
+            window.__directInputEvents.push(event);
           }
         },
       });
@@ -367,6 +372,64 @@ def run_direct_touch_thumb_zoom_and_bounce_check(
         lambda: f"Isolated direct tap did not emit one left-click: {cdp.evaluate('window.__directInputEvents', sid)!r}",
         timeout=0.8,
     )
+
+    # 2b2) Direct double tap: second tap snaps to first tap coordinates even with finger offset
+    cdp.evaluate("window.__directInputEvents = []", sid)
+    touch("touchStart", [{"x": 100, "y": 360, "id": 1}])
+    time.sleep(0.01)
+    touch("touchMove", [{"x": 104, "y": 363, "id": 1}])
+    time.sleep(0.01)
+    touch("touchEnd", [])
+    wait_until(
+        lambda: [e["op"] for e in cdp.evaluate("window.__directInputEvents", sid) if e["op"] in (2, 3)] == [2, 3],
+        lambda: f"First direct tap of double tap did not emit click: {cdp.evaluate('window.__directInputEvents', sid)!r}",
+        timeout=0.8,
+    )
+    touch("touchStart", [{"x": 160, "y": 416, "id": 1}])
+    time.sleep(0.01)
+    touch("touchMove", [{"x": 164, "y": 419, "id": 1}])
+    time.sleep(0.01)
+    touch("touchEnd", [])
+    wait_until(
+        lambda: [e["op"] for e in cdp.evaluate("window.__directInputEvents", sid) if e["op"] in (2, 3)] == [2, 3, 2, 3],
+        lambda: f"Second direct tap of double tap did not emit click: {cdp.evaluate('window.__directInputEvents', sid)!r}",
+        timeout=0.8,
+    )
+    taps = [e for e in cdp.evaluate("window.__directInputEvents", sid) if e["op"] == 2]
+    if len(taps) != 2 or (taps[0]["x"], taps[0]["y"]) != (taps[1]["x"], taps[1]["y"]):
+        raise RuntimeError(f"Direct double tap did not reuse first tap coordinates: {taps!r}")
+
+    # 2b3) Fast direct double tap inside the disambiguation window also reuses first tap coordinates
+    cdp.evaluate("window.__directInputEvents = []", sid)
+    touch("touchStart", [{"x": 250, "y": 340, "id": 1}])
+    time.sleep(0.02)
+    touch("touchEnd", [])
+    time.sleep(0.04)
+    touch("touchStart", [{"x": 282, "y": 370, "id": 1}])
+    time.sleep(0.02)
+    touch("touchEnd", [])
+    wait_until(
+        lambda: [e["op"] for e in cdp.evaluate("window.__directInputEvents", sid) if e["op"] in (2, 3)] == [2, 3, 2, 3],
+        lambda: f"Fast direct double tap did not emit two clicks: {cdp.evaluate('window.__directInputEvents', sid)!r}",
+        timeout=0.8,
+    )
+    taps = [e for e in cdp.evaluate("window.__directInputEvents", sid) if e["op"] == 2]
+    if len(taps) != 2 or (taps[0]["x"], taps[0]["y"]) != (taps[1]["x"], taps[1]["y"]):
+        raise RuntimeError(f"Fast direct double tap did not reuse first tap coordinates: {taps!r}")
+
+    # 2b4) Nearby mouse clicks in quick succession snap to the first click coordinates
+    cdp.evaluate("window.__directInputEvents = []", sid)
+    cdp.evaluate("""(() => {
+      const fire = (type, x, y) => (type === 'mousedown' ? document.getElementById('stage') : window)
+        .dispatchEvent(new MouseEvent(type, { clientX: x, clientY: y, button: 0, detail: 1, bubbles: true, cancelable: true }));
+      fire('mousedown', 120, 340);
+      fire('mouseup', 120, 340);
+      fire('mousedown', 133, 352);
+      fire('mouseup', 133, 352);
+    })()""", sid)
+    taps = [e for e in cdp.evaluate("window.__directInputEvents", sid) if e["op"] == 2]
+    if len(taps) != 2 or (taps[0]["x"], taps[0]["y"]) != (taps[1]["x"], taps[1]["y"]):
+        raise RuntimeError(f"Nearby mouse clicks did not reuse first click coordinates: {taps!r}")
 
     # 2c) Direct tap immediately followed by mode switch or keyboard button (<150ms) flushes the tap
     cdp.evaluate("window.__directInputEvents = []", sid)
@@ -508,11 +571,7 @@ def run_direct_touch_thumb_zoom_and_bounce_check(
     time.sleep(0.05)
     cdp.evaluate("window.__directInputEvents = []", sid)
     touch("touchStart", [{"x": 200, "y": 320, "id": 1}])
-    wait_until(
-        lambda: any(e["op"] == 2 for e in cdp.evaluate("window.__directInputEvents", sid)),
-        "Timed out waiting for op=2 on 2nd-touch long press",
-        timeout=1.2,
-    )
+    time.sleep(0.45)
     for step in range(1, 5):
         touch("touchMove", [{"x": 200, "y": 320 + step * 16, "id": 1}])
         time.sleep(0.015)
@@ -524,8 +583,19 @@ def run_direct_touch_thumb_zoom_and_bounce_check(
     )
     drag_ops = [e["op"] for e in cdp.evaluate("window.__directInputEvents", sid)]
     drag_after = video_rect()
-    if abs(drag_after["width"] - drag_before["width"]) >= 1.5 or 1 not in drag_ops:
+    if abs(drag_after["width"] - drag_before["width"]) >= 1.5 or 1 not in drag_ops or 2 not in drag_ops:
         raise RuntimeError(f"2nd-touch long-press entered thumb zoom instead of drag: before={drag_before!r} after={drag_after!r} ops={drag_ops!r}")
+
+    # 3b) Long-press release without moving emits a right-click
+    cdp.evaluate("window.__directInputEvents = []", sid)
+    touch("touchStart", [{"x": 240, "y": 360, "id": 1}])
+    time.sleep(0.45)
+    touch("touchEnd", [])
+    wait_until(
+        lambda: [(e["op"], e["button"]) for e in cdp.evaluate("window.__directInputEvents", sid) if e["op"] in (2, 3)] == [(2, 2), (3, 2)],
+        lambda: f"Long-press release did not emit a right-click: {cdp.evaluate('window.__directInputEvents', sid)!r}",
+        timeout=0.8,
+    )
 
     # 4) 2-finger scroll flick emits decaying op=4 wheel frames after touchEnd, and catch-tap brakes it
     cdp.evaluate("window.__directInputEvents = []", sid)
@@ -549,6 +619,20 @@ def run_direct_touch_thumb_zoom_and_bounce_check(
     after_brake = cdp.evaluate("window.__directInputEvents", sid)
     if after_brake:
         raise RuntimeError(f"Catch-tap did not brake 2-finger scroll inertia cleanly: {after_brake!r}")
+
+    # Catch-tap followed by a nearby tap within the double-tap window forms one double click
+    cdp.evaluate("window.__directInputEvents = []", sid)
+    touch("touchStart", [{"x": 204, "y": 402, "id": 1}])
+    time.sleep(0.02)
+    touch("touchEnd", [])
+    wait_until(
+        lambda: [e["op"] for e in cdp.evaluate("window.__directInputEvents", sid) if e["op"] in (2, 3)] == [2, 3, 2, 3],
+        lambda: f"Catch-tap double click did not emit two clicks: {cdp.evaluate('window.__directInputEvents', sid)!r}",
+        timeout=0.8,
+    )
+    taps = [e for e in cdp.evaluate("window.__directInputEvents", sid) if e["op"] == 2]
+    if len(taps) != 2 or (taps[0]["x"], taps[0]["y"]) != (taps[1]["x"], taps[1]["y"]):
+        raise RuntimeError(f"Catch-tap double click did not reuse first tap coordinates: {taps!r}")
 
     # 5) Backpressured scroll inertia clears pendingWheel on catch-tap before channel drains
     touch("touchStart", [{"x": 180, "y": 500, "id": 1}, {"x": 230, "y": 500, "id": 2}])
