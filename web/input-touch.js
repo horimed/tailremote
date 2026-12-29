@@ -256,8 +256,16 @@ export function installTouchInput({
   const INERTIA_BOUNCE_MIN = 220;
   const INERTIA_BOUNCE_CAP = 520;
   const PAIR_TAP_RADIUS = 12;
-  const THUMB_ZOOM_WINDOW_MS = 150;
+  const THUMB_ZOOM_WINDOW_MS = 180;
   const THUMB_ZOOM_RADIUS = 32;
+  // 手指轻点时的抖动容差，避免微小位移被当作拖动而吞掉点击。
+  const TAP_SLOP_PX = 16;
+  const THUMB_ZOOM_ARM_SLOP_PX = 16;
+  // 长按生效后，手指移动超过该距离才进入拖拽，否则松开视为右键。
+  const HOLD_DRAG_SLOP_PX = 8;
+  // 触控双击识别窗口与半径（约一个拇指宽度）：第二次点击吸附到第一次坐标，避免手指抖动超出远端系统的双击坐标容差。
+  const DOUBLE_TAP_WINDOW_MS = 420;
+  const DOUBLE_TAP_RADIUS = 96;
   let inertiaRaf = 0;
   let inertiaKind = '';
   let inertiaLastTs = 0;
@@ -267,6 +275,9 @@ export function installTouchInput({
   let inertiaScrollY = 0.5;
   let pendingTap = null;
   let pendingTapTimer = null;
+  let lastTap = null;
+  // 惯性滑动中用来刹停的点击本身不发送单击；若紧跟着又来一下相近点击，则补发成一次双击。
+  let suppressedTap = null;
 
   function clearPendingTap() {
     if (pendingTapTimer) {
@@ -276,13 +287,52 @@ export function installTouchInput({
     pendingTap = null;
   }
 
-  function emitPendingTap(tap, direct = false) {
-    if (!tap || !tap.target) return;
-    state.pos = tap.target;
+  function isDoubleTap(tap, now) {
+    return Boolean(
+      tap &&
+      tap.target &&
+      lastTap &&
+      lastTap.mods === tap.mods &&
+      now - lastTap.at <= DOUBLE_TAP_WINDOW_MS &&
+      Math.hypot(tap.x - lastTap.x, tap.y - lastTap.y) <= DOUBLE_TAP_RADIUS,
+    );
+  }
+
+  function matchesSuppressedTap(tap, now) {
+    return Boolean(
+      tap &&
+      tap.target &&
+      suppressedTap &&
+      suppressedTap.mods === tap.mods &&
+      now - suppressedTap.at <= DOUBLE_TAP_WINDOW_MS &&
+      Math.hypot(tap.x - suppressedTap.x, tap.y - suppressedTap.y) <= DOUBLE_TAP_RADIUS,
+    );
+  }
+
+  function emitTapClick(tap, target, direct = false) {
+    state.pos = target;
     pulseCursorClick();
     pointer('move', 0, tap.mods, 0, direct, false);
     pointer('down', 0, tap.mods, 0, direct, false);
     pointer('up', 0, tap.mods, 0, direct, false);
+  }
+
+  function emitPendingTap(tap, direct = false) {
+    if (!tap || !tap.target) return;
+    const now = performance.now();
+    const target = isDoubleTap(tap, now) ? lastTap.target : tap.target;
+    lastTap = { target, x: tap.x, y: tap.y, mods: tap.mods, at: now };
+    suppressedTap = null;
+    emitTapClick(tap, target, direct);
+  }
+
+  function emitSuppressedDoubleTap(first, second, direct = false) {
+    const now = performance.now();
+    const target = first.target;
+    lastTap = { target, x: second.x, y: second.y, mods: second.mods, at: now };
+    suppressedTap = null;
+    emitTapClick(first, target, direct);
+    emitTapClick(second, target, direct);
   }
 
   function flushPendingTap() {
@@ -518,6 +568,7 @@ export function installTouchInput({
       if (!count) return;
       const p = center(touches);
       const direct = mode() === 'direct' && !state.buttons;
+      if (count !== 1 || !direct) suppressedTap = null;
       const now = performance.now();
       const zoomArm = Boolean(
         direct &&
@@ -542,6 +593,7 @@ export function installTouchInput({
         startedAt: previous?.startedAt ?? now,
         swiped: false,
         drag: false,
+        holdArmed: false,
         holdReady: false,
         caughtInertia,
         zoomArm,
@@ -575,11 +627,20 @@ export function installTouchInput({
           state.pos = gesture.target;
           renderCursor();
           if (!zoom.isZoomed && zoom.keyboardInset <= 0) pointer('move', 0, modifiers());
-        } else {
-          moveMouse(0, 0);
-          pointer('move', 0, modifiers());
-          if (state.buttons) return;
+          holdTimer = setTimeout(() => {
+            if (!gesture || !gesture.direct || gesture.moved || state.buttons) return;
+            gesture.holdArmed = true;
+            gesture.zoomArm = false;
+            clearPendingTap();
+            suppressedTap = null;
+            touchCursor?.classList.add('pressed');
+            try { navigator.vibrate?.(4); } catch {}
+          }, 380);
         }
+      } else {
+        moveMouse(0, 0);
+        pointer('move', 0, modifiers());
+        if (state.buttons) return;
         holdTimer = setTimeout(() => {
           if (gesture.moved || state.buttons) return;
           gesture.holdReady = true;
@@ -587,7 +648,7 @@ export function installTouchInput({
           clearPendingTap();
           renderCursor();
           try { navigator.vibrate?.(4); } catch {}
-        }, direct ? 380 : 480);
+        }, 480);
       }
     },
     { passive: false },
@@ -642,10 +703,12 @@ export function installTouchInput({
         if (g.zoomArm) {
           const totalDx = p.x - g.start.x;
           const totalDy = p.y - g.start.y;
-          if (Math.hypot(totalDx, totalDy) < 8) return;
+          if (Math.hypot(totalDx, totalDy) < THUMB_ZOOM_ARM_SLOP_PX) return;
+          clearTimeout(holdTimer);
           g.zoomArm = false;
           if (Math.abs(totalDy) >= Math.abs(totalDx) * 0.7) {
             clearPendingTap();
+            suppressedTap = null;
             const f = zoom.frame;
             g.kind = 'oneHandZoom';
             g.zoomAnchor = g.target
@@ -664,6 +727,26 @@ export function installTouchInput({
           g.last = p;
           return;
         }
+        if (g.holdArmed && !g.drag) {
+          if (Math.hypot(p.x - g.start.x, p.y - g.start.y) <= HOLD_DRAG_SLOP_PX) return;
+          g.holdArmed = false;
+          g.drag = true;
+          g.moved = true;
+          suppressedTap = null;
+          if (g.direct) {
+            const next = pointAt(p.x, p.y, true);
+            if (next) state.pos = next;
+          } else {
+            moveMouse(dx, dy);
+          }
+          pointer('move', 0, modifiers());
+          pointer('down', 0, modifiers());
+          g.last = p;
+          if (g.direct) updateEdgeAutoPan();
+          return;
+        }
+        if (!g.moved && !g.drag && travel < TAP_SLOP_PX) return;
+        clearTimeout(holdTimer);
         // At 1x a single direct finger tracks the pointer absolutely instead of panning.
         const directTrack = g.direct && g.count === 1 && !g.drag && !zoom.isZoomed && zoom.keyboardInset <= 0;
         if (g.kind === 'pan' || (g.direct && !g.drag && !directTrack)) {
@@ -680,6 +763,7 @@ export function installTouchInput({
         }
       }
       g.moved = true;
+      suppressedTap = null;
       g.last = p;
       if (g.direct && g.drag) updateEdgeAutoPan();
     },
@@ -695,7 +779,14 @@ export function installTouchInput({
       clearTimeout(holdTimer);
       if (event.targetTouches.length) return;
       if (gesture.drag) endDrag();
-      else if (gesture.kind === 'oneHandZoom') {
+      else if (gesture.holdArmed) {
+        if (gesture.direct && gesture.count === 1) {
+          pulseCursorClick();
+          pointer('down', 2, modifiers());
+          pointer('up', 2, modifiers());
+        }
+        if (zoom.isOutOfBounds?.()) zoom.settle?.();
+      } else if (gesture.kind === 'oneHandZoom') {
         zoom.settle?.();
       } else if (gesture.kind === 'pinch' || gesture.kind === 'pan') {
         zoom.settle?.();
@@ -703,26 +794,60 @@ export function installTouchInput({
           clampCursorToViewport();
           pointer('move', 0, modifiers());
         }
-      } else if (gesture.holdReady || (!gesture.moved && !gesture.caughtInertia)) {
-        if (gesture.holdReady || gesture.kind === 'pair') {
-          gesture.holdReady = false;
-          if (gesture.kind !== 'pair' || performance.now() - gesture.startedAt < 600) clickGesture(2);
-        } else if (gesture.direct) {
+      } else if (gesture.holdReady) {
+        gesture.holdReady = false;
+        if (gesture.kind !== 'pair' || performance.now() - gesture.startedAt < 600) clickGesture(2);
+        if (zoom.isOutOfBounds?.()) zoom.settle?.();
+      } else if (!gesture.moved && gesture.caughtInertia) {
+        if (gesture.direct && gesture.count === 1 && gesture.target) {
+          suppressedTap = {
+            target: gesture.target,
+            mods: modifiers(),
+            x: gesture.start.x,
+            y: gesture.start.y,
+            at: performance.now(),
+          };
+        }
+        if (zoom.isOutOfBounds?.()) zoom.settle?.();
+      } else if (!gesture.moved) {
+        if (gesture.direct && gesture.count === 1) {
           if (gesture.zoomArm) {
             flushPendingTap();
-            clickGesture(0);
+            if (gesture.target) {
+              emitPendingTap({
+                target: gesture.target,
+                mods: modifiers(),
+                x: gesture.start.x,
+                y: gesture.start.y,
+              });
+            }
           } else {
             softKb.resetSoftKeyboardBuffer();
-            pendingTap = {
+            const tap = {
               target: gesture.target,
               mods: modifiers(),
               x: gesture.start.x,
               y: gesture.start.y,
             };
-            pendingTapTimer = setTimeout(flushPendingTap, THUMB_ZOOM_WINDOW_MS);
+            const now = performance.now();
+            if (matchesSuppressedTap(tap, now)) {
+              const first = suppressedTap;
+              suppressedTap = null;
+              commitTap(tap, () => emitSuppressedDoubleTap(first, tap));
+            } else {
+              suppressedTap = null;
+              // 第二击直接提交，省的再等一个拇指缩放判定窗口，同时压低远端看到的两次点击间隔。
+              if (isDoubleTap(tap, now)) {
+                commitTap(tap, emitPendingTap);
+              } else {
+                pendingTap = tap;
+                pendingTapTimer = setTimeout(flushPendingTap, THUMB_ZOOM_WINDOW_MS);
+              }
+            }
           }
-        } else {
-          clickGesture(0);
+        } else if (gesture.direct ? Boolean(gesture.target) : (gesture.count === 1 || gesture.target)) {
+          const button = gesture.count === 2 ? 2 : 0;
+          if (button === 2 || performance.now() - gesture.startedAt < 600) clickGesture(button);
         }
         if (zoom.isOutOfBounds?.()) zoom.settle?.();
       } else if (gesture.kind === 'scroll' && gesture.moved) {
@@ -751,6 +876,8 @@ export function installTouchInput({
 
   stage.addEventListener('touchcancel', () => {
     clearPendingTap();
+    suppressedTap = null;
+    if (!state.buttons) touchCursor?.classList.remove('pressed');
     stopPanInertia();
     zoom.settle?.();
     endDrag();
@@ -788,6 +915,8 @@ export function installTouchInput({
     flushPendingTap,
     cancelGesture() {
       clearPendingTap();
+      suppressedTap = null;
+      if (!state.buttons) touchCursor?.classList.remove('pressed');
       mouseLastTs = 0;
       mouseVelEma = 0;
       stopPanInertia();

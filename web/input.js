@@ -9,6 +9,9 @@ export { canSwapCtrlCmd };
 const buttonBits = [1, 4, 2, 8, 16];
 const capsLockTap = 0x20; // TR_WIRE_KEY_MOD_CAPS_LOCK_TAP on macOS keyup
 const clamp = (n) => Math.max(0, Math.min(1, n));
+// 短时间内距离相近的连续点击按多击处理：第二次点击吸附到第一次坐标，让远端系统识别为双击/三击。
+const MULTI_CLICK_WINDOW_MS = 420;
+const MULTI_CLICK_SLOP_PX = 24;
 
 export function installInput({ stage, zoom, touchViewer, touchCursor, softKeyboard, send, cancelPending, mode, getHost, getSwapCtrlCmd, onBeforePaste, onRemoteClipboardAction, pasteTimeoutMs = 10000 }) {
   const rawTransmit = send;
@@ -339,15 +342,16 @@ export function installInput({ stage, zoom, touchViewer, touchCursor, softKeyboa
       if (resetBuffer) resetSoftKeyboardBuffer();
       const now = performance.now();
       const frame = zoom.frame;
-      const adjacent =
+      const close =
         frame &&
-        Math.abs(lastClick.x - state.pos.x) * frame.width < 5 &&
-        Math.abs(lastClick.y - state.pos.y) * frame.height < 5;
-      const count =
-        detail ||
-        (lastClick.button === button && now - lastClick.at < 480 && adjacent
-          ? Math.min(3, lastClick.count + 1)
-          : 1);
+        lastClick.button === button &&
+        now - lastClick.at <= MULTI_CLICK_WINDOW_MS &&
+        Math.hypot(
+          (lastClick.x - state.pos.x) * frame.width,
+          (lastClick.y - state.pos.y) * frame.height,
+        ) <= MULTI_CLICK_SLOP_PX;
+      if (close) state.pos = { x: lastClick.x, y: lastClick.y };
+      const count = detail || (close ? Math.min(3, lastClick.count + 1) : 1);
       lastClick = { ...state.pos, button, count, at: now };
       state.buttons |= buttonBits[button];
     } else if (action === 'up') {
