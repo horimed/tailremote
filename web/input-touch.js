@@ -9,10 +9,27 @@ export function mouseGain(frameWidth, speedPxPerMs) {
   return 1 + 0.6 * t * t * (3 - 2 * t);
 }
 
+const DESKTOP_TOUCH_TAP_SLOP = 9;
+const DESKTOP_TOUCH_PRESS_DELAY_MS = 24;
+const DESKTOP_TOUCH_DOUBLE_TAP_MS = 450;
+const DESKTOP_TOUCH_DOUBLE_TAP_RADIUS = 24;
+
+export function desktopTouchTapTarget(previous, x, y, now, fallback) {
+  const chained = Boolean(
+    previous &&
+    now - previous.at <= DESKTOP_TOUCH_DOUBLE_TAP_MS &&
+    Math.hypot(x - previous.x, y - previous.y) <= DESKTOP_TOUCH_DOUBLE_TAP_RADIUS,
+  );
+  return chained
+    ? { at: now, target: previous.target, x: previous.x, y: previous.y }
+    : { at: now, target: fallback, x, y };
+}
+
 export function installTouchInput({
   stage,
   zoom,
   touchViewer,
+  windowsTouchViewer = false,
   touchCursor,
   softKeyboard,
   mode,
@@ -141,7 +158,7 @@ export function installTouchInput({
       mouseDock?.classList.remove('cursor-under');
     }
     updateHudAvoidance(viewport.left + x, viewport.top + y);
-    if (state.buttons !== 0 || gesture?.holdReady) {
+    if (state.buttons !== 0 || gesture?.holdReady || gesture?.holdArmed) {
       touchCursor.classList.add('pressed');
     } else if (!clickPulseTimer) {
       touchCursor.classList.remove('pressed');
@@ -154,7 +171,7 @@ export function installTouchInput({
     touchCursor.classList.add('pressed');
     clickPulseTimer = setTimeout(() => {
       clickPulseTimer = null;
-      if (!state.buttons && !gesture?.holdReady) touchCursor.classList.remove('pressed');
+      if (!state.buttons && !gesture?.holdReady && !gesture?.holdArmed) touchCursor.classList.remove('pressed');
     }, 45);
   }
   if (touchViewer && 'onChange' in zoom) zoom.onChange = renderCursor;
@@ -266,6 +283,7 @@ export function installTouchInput({
   // 触控双击识别窗口与半径（约一个拇指宽度）：第二次点击吸附到第一次坐标，避免手指抖动超出远端系统的双击坐标容差。
   const DOUBLE_TAP_WINDOW_MS = 420;
   const DOUBLE_TAP_RADIUS = 96;
+  let lastDesktopTouchTap = null;
   let inertiaRaf = 0;
   let inertiaKind = '';
   let inertiaLastTs = 0;
@@ -333,6 +351,25 @@ export function installTouchInput({
     suppressedTap = null;
     emitTapClick(first, target, direct);
     emitTapClick(second, target, direct);
+  }
+
+  function emitDesktopTouchTap(gesture) {
+    if (!gesture.target) return;
+    const now = performance.now();
+    lastDesktopTouchTap = desktopTouchTapTarget(
+      lastDesktopTouchTap,
+      gesture.start.x,
+      gesture.start.y,
+      now,
+      gesture.target,
+    );
+    const target = lastDesktopTouchTap.target;
+    state.pos = target;
+    const mods = modifiers();
+    pulseCursorClick();
+    pointer('move', 0, mods);
+    pointer('down', 0, mods);
+    pointer('up', 0, mods);
   }
 
   function flushPendingTap() {
@@ -546,6 +583,12 @@ export function installTouchInput({
   function endDrag() {
     stopEdgeAutoPan();
     if (gesture?.drag) pointer('up', 0, modifiers());
+    else if (gesture?.desktopPressed) {
+      gesture.desktopPressed = false;
+      pointer('up', 0, modifiers());
+      lastDesktopTouchTap = null;
+    }
+    if (gesture) gesture.desktopPending = false;
     clearTimeout(holdTimer);
   }
 
@@ -569,8 +612,10 @@ export function installTouchInput({
       const p = center(touches);
       const direct = mode() === 'direct' && !state.buttons;
       if (count !== 1 || !direct) suppressedTap = null;
+      if (windowsTouchViewer && (count !== 1 || !direct)) lastDesktopTouchTap = null;
       const now = performance.now();
       const zoomArm = Boolean(
+        !windowsTouchViewer &&
         direct &&
         count === 1 &&
         !caughtInertia &&
@@ -594,6 +639,10 @@ export function installTouchInput({
         swiped: false,
         drag: false,
         holdArmed: false,
+        desktopPending: false,
+        desktopPressed: false,
+        desktopMoved: false,
+        desktopTapState: null,
         holdReady: false,
         caughtInertia,
         zoomArm,
@@ -620,27 +669,63 @@ export function installTouchInput({
           state.pos = gesture.target;
           renderCursor();
         }
+      } else if (direct) {
+        const target = pointAt(p.x, p.y);
+        gesture.target = target;
+        if (target) {
+          const desktopMouseTouch =
+            windowsTouchViewer &&
+            !caughtInertia &&
+            !zoom.isZoomed &&
+            zoom.keyboardInset <= 0;
+          if (desktopMouseTouch) {
+            gesture.desktopPending = true;
+            gesture.desktopTapState = desktopTouchTapTarget(
+              lastDesktopTouchTap,
+              p.x,
+              p.y,
+              now,
+              target,
+            );
+            state.pos = gesture.desktopTapState.target;
+          } else {
+            state.pos = target;
+          }
+          renderCursor();
+          if (!zoom.isZoomed && zoom.keyboardInset <= 0) pointer('move', 0, modifiers());
+          if (desktopMouseTouch) {
+            holdTimer = setTimeout(() => {
+              if (!gesture || !gesture.desktopPending || !gesture.direct || state.buttons) return;
+              const g = gesture;
+              g.desktopPending = false;
+              g.desktopPressed = true;
+              lastDesktopTouchTap = g.desktopMoved ? null : g.desktopTapState;
+              if (g.desktopMoved) g.desktopTapState = null;
+              pointer('down', 0, modifiers());
+            }, DESKTOP_TOUCH_PRESS_DELAY_MS);
+          } else {
+            holdTimer = setTimeout(() => {
+              if (!gesture || !gesture.direct || gesture.moved || state.buttons) return;
+              gesture.holdArmed = true;
+              gesture.zoomArm = false;
+              clearPendingTap();
+              suppressedTap = null;
+              lastDesktopTouchTap = null;
+              touchCursor?.classList.add('pressed');
+              try { navigator.vibrate?.(4); } catch {}
+            }, 380);
+          }
+        }
       } else {
         if (direct) {
           gesture.target = pointAt(p.x, p.y);
           if (!gesture.target) return;
           state.pos = gesture.target;
-          renderCursor();
-          if (!zoom.isZoomed && zoom.keyboardInset <= 0) pointer('move', 0, modifiers());
-          holdTimer = setTimeout(() => {
-            if (!gesture || !gesture.direct || gesture.moved || state.buttons) return;
-            gesture.holdArmed = true;
-            gesture.zoomArm = false;
-            clearPendingTap();
-            suppressedTap = null;
-            touchCursor?.classList.add('pressed');
-            try { navigator.vibrate?.(4); } catch {}
-          }, 380);
+        } else {
+          moveMouse(0, 0);
+          pointer('move', 0, modifiers());
+          if (state.buttons) return;
         }
-      } else {
-        moveMouse(0, 0);
-        pointer('move', 0, modifiers());
-        if (state.buttons) return;
         holdTimer = setTimeout(() => {
           if (gesture.moved || state.buttons) return;
           gesture.holdReady = true;
@@ -648,7 +733,7 @@ export function installTouchInput({
           clearPendingTap();
           renderCursor();
           try { navigator.vibrate?.(4); } catch {}
-        }, 480);
+        }, direct ? 380 : 480);
       }
     },
     { passive: false },
@@ -704,7 +789,6 @@ export function installTouchInput({
           const totalDx = p.x - g.start.x;
           const totalDy = p.y - g.start.y;
           if (Math.hypot(totalDx, totalDy) < THUMB_ZOOM_ARM_SLOP_PX) return;
-          clearTimeout(holdTimer);
           g.zoomArm = false;
           if (Math.abs(totalDy) >= Math.abs(totalDx) * 0.7) {
             clearPendingTap();
@@ -745,8 +829,13 @@ export function installTouchInput({
           if (g.direct) updateEdgeAutoPan();
           return;
         }
-        if (!g.moved && !g.drag && travel < TAP_SLOP_PX) return;
-        clearTimeout(holdTimer);
+        const tapSlop = windowsTouchViewer && g.direct && g.count === 1
+          ? DESKTOP_TOUCH_TAP_SLOP
+          : TAP_SLOP_PX;
+        if (!g.moved && !g.drag && travel < tapSlop) return;
+        if (g.desktopPending) g.desktopMoved = true;
+        else lastDesktopTouchTap = null;
+        if (!g.desktopPending) clearTimeout(holdTimer);
         // At 1x a single direct finger tracks the pointer absolutely instead of panning.
         const directTrack = g.direct && g.count === 1 && !g.drag && !zoom.isZoomed && zoom.keyboardInset <= 0;
         if (g.kind === 'pan' || (g.direct && !g.drag && !directTrack)) {
@@ -777,9 +866,33 @@ export function installTouchInput({
       if (event.cancelable) event.preventDefault();
       stopEdgeAutoPan();
       clearTimeout(holdTimer);
-      if (event.targetTouches.length) return;
+      if (event.targetTouches.length) {
+        if (gesture.desktopPressed) {
+          gesture.desktopPressed = false;
+          pointer('up', 0, modifiers());
+          lastDesktopTouchTap = null;
+        }
+        return;
+      }
       if (gesture.drag) endDrag();
-      else if (gesture.holdArmed) {
+      else if (gesture.desktopPressed) {
+        gesture.desktopPressed = false;
+        pointer('up', 0, modifiers());
+      } else if (gesture.desktopPending) {
+        gesture.desktopPending = false;
+        if (!gesture.caughtInertia && gesture.target) {
+          if (gesture.desktopMoved) {
+            lastDesktopTouchTap = null;
+          } else {
+            lastDesktopTouchTap = gesture.desktopTapState;
+            state.pos = lastDesktopTouchTap.target;
+          }
+          pulseCursorClick();
+          pointer('move', 0, modifiers());
+          pointer('down', 0, modifiers());
+          pointer('up', 0, modifiers());
+        }
+      } else if (gesture.holdArmed) {
         if (gesture.direct && gesture.count === 1) {
           pulseCursorClick();
           pointer('down', 2, modifiers());
@@ -796,7 +909,7 @@ export function installTouchInput({
         }
       } else if (gesture.holdReady) {
         gesture.holdReady = false;
-        if (gesture.kind !== 'pair' || performance.now() - gesture.startedAt < 600) clickGesture(2);
+        clickGesture(2);
         if (zoom.isOutOfBounds?.()) zoom.settle?.();
       } else if (!gesture.moved && gesture.caughtInertia) {
         if (gesture.direct && gesture.count === 1 && gesture.target) {
@@ -811,7 +924,9 @@ export function installTouchInput({
         if (zoom.isOutOfBounds?.()) zoom.settle?.();
       } else if (!gesture.moved) {
         if (gesture.direct && gesture.count === 1) {
-          if (gesture.zoomArm) {
+          if (windowsTouchViewer) {
+            emitDesktopTouchTap(gesture);
+          } else if (gesture.zoomArm) {
             flushPendingTap();
             if (gesture.target) {
               emitPendingTap({
@@ -845,9 +960,10 @@ export function installTouchInput({
               }
             }
           }
-        } else if (gesture.direct ? Boolean(gesture.target) : (gesture.count === 1 || gesture.target)) {
-          const button = gesture.count === 2 ? 2 : 0;
-          if (button === 2 || performance.now() - gesture.startedAt < 600) clickGesture(button);
+        } else if (gesture.kind === 'pair') {
+          if (performance.now() - gesture.startedAt < 600) clickGesture(2);
+        } else {
+          clickGesture(0);
         }
         if (zoom.isOutOfBounds?.()) zoom.settle?.();
       } else if (gesture.kind === 'scroll' && gesture.moved) {
@@ -878,6 +994,7 @@ export function installTouchInput({
     clearPendingTap();
     suppressedTap = null;
     if (!state.buttons) touchCursor?.classList.remove('pressed');
+    lastDesktopTouchTap = null;
     stopPanInertia();
     zoom.settle?.();
     endDrag();
@@ -916,6 +1033,7 @@ export function installTouchInput({
     cancelGesture() {
       clearPendingTap();
       suppressedTap = null;
+      lastDesktopTouchTap = null;
       if (!state.buttons) touchCursor?.classList.remove('pressed');
       mouseLastTs = 0;
       mouseVelEma = 0;
