@@ -2084,7 +2084,8 @@ body.clean-view .connectionActions button {
   display: none;
   position: absolute;
   top: max(12px, env(safe-area-inset-top));
-  right: max(12px, env(safe-area-inset-right));
+  left: max(12px, env(safe-area-inset-left));
+  right: auto;
   z-index: 30;
   align-items: center;
   gap: 6px;

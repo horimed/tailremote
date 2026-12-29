@@ -255,6 +255,16 @@ namespace TailRemoteViewer
         private void ServeAsset(NetworkStream stream, string method, string asset)
         {
             byte[] data = assets[asset];
+            if (string.Equals(asset, "index.html", StringComparison.OrdinalIgnoreCase))
+            {
+                string html = Encoding.UTF8.GetString(data);
+                string marker = "<script>window.__TAILREMOTE_WINDOWS_VIEWER__=true;</script>";
+                int headIndex = html.IndexOf("<head>", StringComparison.OrdinalIgnoreCase);
+                if (headIndex >= 0)
+                {
+                    data = Encoding.UTF8.GetBytes(html.Insert(headIndex + 6, "\n    " + marker));
+                }
+            }
             int dot = asset.LastIndexOf('.');
             string ext = dot >= 0 ? asset.Substring(dot).ToLowerInvariant() : "";
             string ct;
@@ -651,10 +661,12 @@ namespace TailRemoteViewer
     {
         private const int DirectPort = 7444;
         private const string DirectToken = "QAWTD8";
+        private const string TailRemoteVersion = "v2.5.1";
 
         private readonly CenteredTextBox hostBox;
         private readonly Label placeholderLabel;
         private readonly Label statusLabel;
+        private readonly Label poweredLabel;
         private readonly ArrowButton connectButton;
         private readonly PictureBox quitButton;
         private readonly NotifyIcon tray;
@@ -764,6 +776,15 @@ namespace TailRemoteViewer
             statusLabel.Text = "";
             Controls.Add(statusLabel);
 
+            poweredLabel = new Label();
+            poweredLabel.Text = "Powered by TailRemote " + TailRemoteVersion + " · Customized for HORIMED";
+            poweredLabel.ForeColor = Color.FromArgb(145, 173, 198);
+            poweredLabel.BackColor = Color.Transparent;
+            poweredLabel.Font = new Font("Microsoft YaHei UI", 9F);
+            poweredLabel.TextAlign = ContentAlignment.MiddleCenter;
+            poweredLabel.UseMnemonic = false;
+            Controls.Add(poweredLabel);
+
             quitButton = new PictureBox();
             quitButton.Image = LoadEmbeddedImage("quit.png");
             quitButton.SizeMode = PictureBoxSizeMode.Zoom;
@@ -865,6 +886,11 @@ namespace TailRemoteViewer
             {
                 statusLabel.Location = new Point(0, inputY + inputH + 12);
                 statusLabel.Size = new Size(w, 26);
+            }
+            if (poweredLabel != null)
+            {
+                poweredLabel.Location = new Point(0, Math.Max(0, h - 56));
+                poweredLabel.Size = new Size(w, 24);
             }
             if (quitButton != null)
                 quitButton.Location = new Point((int)(w * 0.88) - quitButton.Width / 2 + 130, (int)(h * 0.077) - quitButton.Height / 2);

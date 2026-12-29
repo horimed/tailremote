@@ -61,6 +61,12 @@ function startViewer() {
     matchMedia('(pointer: coarse)').matches ||
     matchMedia('(any-pointer: coarse)').matches ||
     navigator.maxTouchPoints > 0;
+  // Windows touch PCs need mouse-like click timing, while keeping direct
+  // absolute finger tracking. Phones/tablets retain the gesture-first path.
+  const windowsTouchViewer =
+    touchViewer &&
+    (window.__TAILREMOTE_WINDOWS_VIEWER__ === true ||
+      /Windows/i.test(navigator.userAgentData?.platform || navigator.platform || navigator.userAgent || ''));
   const phoneViewer = touchViewer && Math.min(screen.width, screen.height) < 600;
   document.body.classList.toggle('touch-mode', touchViewer);
   $('viewer').hidden = false;
@@ -724,6 +730,7 @@ function startViewer() {
   input = installInput({
     zoom,
     touchViewer,
+    windowsTouchViewer,
     stage,
     touchCursor: $('touchCursor'),
     softKeyboard: $('softKeyboard'),
