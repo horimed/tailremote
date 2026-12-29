@@ -664,8 +664,8 @@ namespace TailRemoteViewer
         private readonly int preferredPort;
         private readonly int browserDebugPort;
         private ProxyServer server;
+        private Process browserProcess;
         private string currentUrl = "";
-        private bool exitRequested;
         private RoundedPanel inputPanel;
         private Image logoImage;
         private Rectangle logoRect;
@@ -723,7 +723,7 @@ namespace TailRemoteViewer
             inputPanel = new RoundedPanel();
             inputPanel.BackColor = Color.FromArgb(11, 29, 49);
             inputPanel.BorderColor = Color.FromArgb(70, 108, 146);
-            inputPanel.Radius = 12;
+            inputPanel.Radius = 10;
             Controls.Add(inputPanel);
 
             hostBox = new CenteredTextBox();
@@ -770,13 +770,13 @@ namespace TailRemoteViewer
             quitButton.BackColor = Color.Transparent;
             quitButton.Cursor = Cursors.Hand;
             quitButton.Size = new Size(56, 56);
-            quitButton.Click += delegate { exitRequested = true; Close(); };
+            quitButton.Click += delegate { Close(); };
             Controls.Add(quitButton);
 
             AcceptButton = connectButton;
             KeyDown += delegate(object s, KeyEventArgs e)
             {
-                if (e.KeyCode == Keys.Escape) { exitRequested = true; Close(); }
+                if (e.KeyCode == Keys.Escape) Close();
             };
             Resize += delegate { LayoutLoginPage(); };
             Shown += delegate { LayoutLoginPage(); connectButton.Focus(); UpdatePlaceholder(); };
@@ -790,7 +790,7 @@ namespace TailRemoteViewer
             {
                 if (!string.IsNullOrEmpty(currentUrl) && !noBrowser) LaunchBrowser(currentUrl);
             });
-            menu.Items.Add("退出程序", null, delegate { exitRequested = true; Close(); });
+            menu.Items.Add("退出程序", null, delegate { Close(); });
             tray.ContextMenuStrip = menu;
             tray.Visible = true;
             tray.DoubleClick += delegate { ShowFromTray(); };
@@ -837,8 +837,8 @@ namespace TailRemoteViewer
                 logoRect = new Rectangle((w - logoW) / 2, Math.Max(28, (int)(h * 0.34) - logoH / 2), logoW, logoH);
                 Invalidate();
             }
-            int inputW = Math.Min(680, Math.Max(420, (int)(w * 0.35)));
-            int inputH = 60;
+            int inputW = Math.Min(540, Math.Max(340, (int)(w * 0.30)));
+            int inputH = 48;
             int inputX = (w - inputW) / 2;
             int inputY = Math.Max(0, (int)(h * 0.73) - inputH / 2);
             if (inputPanel != null)
@@ -847,23 +847,23 @@ namespace TailRemoteViewer
                 inputPanel.Location = new Point(inputX, inputY);
                 if (hostBox != null)
                 {
-                    hostBox.Location = new Point(12, (inputH - hostBox.Height) / 2);
-                    hostBox.Width = inputW - 24;
+                    hostBox.Location = new Point(14, (inputH - hostBox.Height) / 2);
+                    hostBox.Width = inputW - 28;
                 }
                 if (placeholderLabel != null)
                 {
-                    placeholderLabel.Location = new Point(12, (inputH - 26) / 2);
-                    placeholderLabel.Size = new Size(inputW - 24, 26);
+                    placeholderLabel.Location = new Point(14, (inputH - 24) / 2);
+                    placeholderLabel.Size = new Size(inputW - 28, 24);
                 }
                 if (connectButton != null)
                 {
-                    connectButton.Size = new Size(38, 38);
-                    connectButton.Location = new Point(inputW - 38 - 11, (inputH - 38) / 2);
+                    connectButton.Size = new Size(32, 32);
+                    connectButton.Location = new Point(inputW - 32 - 10, (inputH - 32) / 2);
                 }
             }
             if (statusLabel != null)
             {
-                statusLabel.Location = new Point(0, inputY + inputH + 14);
+                statusLabel.Location = new Point(0, inputY + inputH + 12);
                 statusLabel.Size = new Size(w, 26);
             }
             if (quitButton != null)
@@ -1002,6 +1002,24 @@ namespace TailRemoteViewer
         private void LaunchBrowser(string url)
         {
             Program.WriteLog("LaunchBrowser: find browser");
+            try
+            {
+                if (browserProcess != null)
+                {
+                    browserProcess.Refresh();
+                    if (!browserProcess.HasExited)
+                    {
+                        Program.WriteLog("LaunchBrowser: already running, pid=" + browserProcess.Id);
+                        return;
+                    }
+                    browserProcess.Dispose();
+                    browserProcess = null;
+                }
+            }
+            catch
+            {
+                browserProcess = null;
+            }
             string exe = FindBrowser();
             if (string.IsNullOrEmpty(exe))
             {
@@ -1016,14 +1034,45 @@ namespace TailRemoteViewer
             ProcessStartInfo psi = new ProcessStartInfo();
             psi.FileName = exe;
             psi.UseShellExecute = true;
-            psi.Arguments = "--app=\"" + url + "\" --start-fullscreen --user-data-dir=\"" + profile + "\" --no-first-run --no-default-browser-check --disable-sync --disable-features=msImplicitSignin,msEdgeFirstRunExperience,msSyncPromo,EdgeSync,FirstRunExperience";
+            psi.Arguments = "--app=\"" + url + "\" --start-fullscreen --user-data-dir=\"" + profile + "\" --no-first-run --no-default-browser-check --disable-sync --disable-background-mode --disable-features=msImplicitSignin,msEdgeFirstRunExperience,msSyncPromo,EdgeSync,FirstRunExperience";
             if (browserDebugPort > 0) psi.Arguments += " --remote-debugging-port=" + browserDebugPort;
-            Process.Start(psi);
-            Program.WriteLog("LaunchBrowser: started");
+            browserProcess = Process.Start(psi);
+            Program.WriteLog("LaunchBrowser: started pid=" + (browserProcess != null ? browserProcess.Id.ToString() : "unknown"));
+        }
+
+        private void CloseBrowserWindow()
+        {
+            Process process = browserProcess;
+            browserProcess = null;
+            if (process == null) return;
+            try
+            {
+                process.Refresh();
+                if (process.HasExited) return;
+                Program.WriteLog("CloseBrowser: closing pid=" + process.Id);
+                if (!process.CloseMainWindow() || !process.WaitForExit(5000))
+                {
+                    if (!process.HasExited)
+                    {
+                        Program.WriteLog("CloseBrowser: terminating pid=" + process.Id);
+                        process.Kill();
+                        process.WaitForExit(3000);
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                Program.WriteLog("CloseBrowser failed: " + ex.Message);
+            }
+            finally
+            {
+                process.Dispose();
+            }
         }
 
         private void Connect()
         {
+            CloseBrowserWindow();
             if (server != null)
             {
                 server.Dispose();
@@ -1058,7 +1107,8 @@ namespace TailRemoteViewer
                     statusLabel.Text = "本地服务已启动：" + s.LocalOrigin;
                     return;
                 }
-                HashSet<string> initialIds = QueryConnectedSessionIds(s.LocalOrigin, token);
+                bool ignoredAuthRejected;
+                HashSet<string> initialIds = QueryConnectedSessionIds(s.LocalOrigin, token, out ignoredAuthRejected);
                 statusLabel.Text = "正在打开远程桌面…";
                 TopMost = true;
                 BringToFront();
@@ -1096,9 +1146,10 @@ namespace TailRemoteViewer
             }
         }
 
-        private static HashSet<string> QueryConnectedSessionIds(string localOrigin, string token)
+        private static HashSet<string> QueryConnectedSessionIds(string localOrigin, string token, out bool authRejected)
         {
             HashSet<string> ids = new HashSet<string>();
+            authRejected = false;
             try
             {
                 HttpWebRequest req = (HttpWebRequest)WebRequest.Create(localOrigin + "/api/status");
@@ -1118,6 +1169,17 @@ namespace TailRemoteViewer
                     }
                 }
             }
+            catch (WebException ex)
+            {
+                using (HttpWebResponse response = ex.Response as HttpWebResponse)
+                {
+                    if (response != null)
+                    {
+                        int status = (int)response.StatusCode;
+                        authRejected = status == 401 || status == 403 || status == 429;
+                    }
+                }
+            }
             catch { }
             return ids;
         }
@@ -1129,7 +1191,22 @@ namespace TailRemoteViewer
                 DateTime started = DateTime.UtcNow;
                 while (generation == connectGeneration)
                 {
-                    HashSet<string> connected = QueryConnectedSessionIds(localOrigin, token);
+                    bool authRejected;
+                    HashSet<string> connected = QueryConnectedSessionIds(localOrigin, token, out authRejected);
+                    if (authRejected)
+                    {
+                        PostToUi(delegate
+                        {
+                            if (generation != connectGeneration) return;
+                            connectGeneration++;
+                            connectButton.Enabled = true;
+                            hostBox.Enabled = true;
+                            statusLabel.ForeColor = Color.FromArgb(255, 170, 150);
+                            statusLabel.Text = "连接码与受控端不一致，请检查 viewer 与受控端的固定连接码";
+                            Program.WriteLog("Connect: access code rejected by host");
+                        });
+                        return;
+                    }
                     bool hasNewSession = false;
                     foreach (string id in connected)
                     {
@@ -1204,15 +1281,9 @@ namespace TailRemoteViewer
 
         private void OnFormClosing(object sender, FormClosingEventArgs e)
         {
-            if (!exitRequested && server != null)
-            {
-                e.Cancel = true;
-                Hide();
-                tray.ShowBalloonTip(1500, "TailRemote 查看器", "程序仍在后台运行，右击托盘图标可退出。", ToolTipIcon.Info);
-                return;
-            }
             connectGeneration++;
             TopMost = false;
+            CloseBrowserWindow();
             if (server != null)
             {
                 server.Dispose();
@@ -1225,6 +1296,7 @@ namespace TailRemoteViewer
         {
             if (disposing)
             {
+                CloseBrowserWindow();
                 if (server != null) { server.Dispose(); server = null; }
                 try { tray.Dispose(); } catch { }
             }
