@@ -27,7 +27,7 @@ Output:
 
 ## Source layout
 
-- `Program.cs` — WinForms tray window, loopback reverse proxy, embedded `web.zip` loader, Edge/Chrome launcher. It contains the fixed Direct port (`DirectPort = 7444`) and token (`DirectToken = "QAWTD8"`).
+- `Program.cs` — WinForms tray window, loopback reverse proxy, embedded `web.zip` loader, Edge/Chrome launcher. It contains the fixed Direct port (`DirectPort = 7444`) and token (`DirectToken = "HORIMED"`).
 - `main_blue.png` — embedded fullscreen login-page background.
 - `logo_large.png` — embedded HORIMED login-page logo (white RGBA wordmark).
 - `quit.png` — embedded top-right exit icon.
@@ -37,7 +37,7 @@ Output:
 
 ## Usage
 
-Run `TailRemoteViewer.exe`; the borderless login window opens fullscreen with the embedded HORIMED logo, a centered single-line IP input box, a small arrow login button inside the box on the right, a subtle centered "Powered by TailRemote v2.5.1 · Customized for HORIMED" footer near the bottom, and a single round exit button near the top-right corner. The footer version comes from `TailRemoteVersion` in `Program.cs` and identifies the upstream TailRemote release bundled by this viewer. Enter only the controlled computer's IP address (for example `192.168.1.10`) and press Enter or click the arrow button. The last entered IP address is remembered under `%LOCALAPPDATA%\TailRemoteViewer\last-host.txt` and prefilled on the next launch. Direct port `7444` and token `QAWTD8` are fixed in the program and are not entered in the login page. After clicking connect, the login window stays on top and shows connection progress below the input box; it hides automatically only after the remote session is established, and stays open with an error message if the connection fails or times out after 30 seconds. Closing the login window with the top-right button, Esc or Alt+F4 also closes the Edge/Chrome app window and local proxy it launched. After a successful connection the window hides automatically instead, so the browser and proxy continue running in the tray.
+Run `TailRemoteViewer.exe`; the borderless login window opens fullscreen with the embedded HORIMED logo, a centered single-line IP input box, a small arrow login button inside the box on the right, a subtle centered "Powered by TailRemote v2.5.1 · Customized for HORIMED" footer near the bottom, and a single round exit button near the top-right corner. The footer version comes from `TailRemoteVersion` in `Program.cs` and identifies the upstream TailRemote release bundled by this viewer. Enter only the controlled computer's IP address (for example `192.168.1.10`) and press Enter or click the arrow button. The last entered IP address is remembered under `%LOCALAPPDATA%\TailRemoteViewer\last-host.txt` and prefilled on the next launch. Direct port `7444` and token `HORIMED` are fixed in the program and are not entered in the login page. After clicking connect, the login window stays on top and shows connection progress below the input box; it hides automatically only after the remote session is established, and stays open with an error message if the connection fails or times out after 30 seconds. Closing the login window with the top-right button, Esc or Alt+F4 also closes the Edge/Chrome app window and local proxy it launched. After a successful connection the window hides automatically instead, so the browser and proxy continue running in the tray.
 
 Optional arguments:
 
@@ -47,7 +47,7 @@ TailRemoteViewer.exe --host 192.168.1.10 --auto
   --browser-debug-port 9222   optional browser debugging port for development
 ```
 
-`--token` is accepted for compatibility but ignored; the token is always the fixed `QAWTD8`. An explicit port in `--host` is also ignored in favor of the fixed `7444`.
+`--token` is accepted for compatibility but ignored; the token is always the fixed `HORIMED`. An explicit port in `--host` is also ignored in favor of the fixed `7444`.
 
 Normal usage does not need administrator privileges. The temporary proxy listens only on `127.0.0.1`. The viewer uses the system Edge/Chrome installation, so no Node, Python, Qt, or WebView runtime is required.
 
