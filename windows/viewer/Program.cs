@@ -660,7 +660,7 @@ namespace TailRemoteViewer
     internal sealed class MainForm : Form
     {
         private const int DirectPort = 7444;
-        private const string DirectToken = "QAWTD8";
+        private const string DirectToken = "HORIMED";
         private const string TailRemoteVersion = "v2.5.1";
 
         private readonly CenteredTextBox hostBox;
@@ -1361,7 +1361,7 @@ namespace TailRemoteViewer
         private static int RunSelfTest(string[] args)
         {
             string host = "192.168.1.10:7444";
-            string token = "QAWTD8";
+            string token = "HORIMED";
             int port = 7991;
             for (int i = 0; i < args.Length; i++)
             {
