@@ -158,7 +158,7 @@ export function installTouchInput({
       mouseDock?.classList.remove('cursor-under');
     }
     updateHudAvoidance(viewport.left + x, viewport.top + y);
-    if (state.buttons !== 0) {
+    if (state.buttons !== 0 || gesture?.holdReady || gesture?.holdArmed) {
       touchCursor.classList.add('pressed');
     } else if (!clickPulseTimer) {
       touchCursor.classList.remove('pressed');
@@ -171,7 +171,7 @@ export function installTouchInput({
     touchCursor.classList.add('pressed');
     clickPulseTimer = setTimeout(() => {
       clickPulseTimer = null;
-      if (state.buttons === 0) touchCursor.classList.remove('pressed');
+      if (!state.buttons && !gesture?.holdReady && !gesture?.holdArmed) touchCursor.classList.remove('pressed');
     }, 45);
   }
   if (touchViewer && 'onChange' in zoom) zoom.onChange = renderCursor;
@@ -272,6 +272,7 @@ export function installTouchInput({
   const INERTIA_MAX_IDLE_MS = 65;
   const INERTIA_BOUNCE_MIN = 220;
   const INERTIA_BOUNCE_CAP = 520;
+  const PAIR_TAP_RADIUS = 12;
   const THUMB_ZOOM_WINDOW_MS = 180;
   const THUMB_ZOOM_RADIUS = 32;
   // 手指轻点时的抖动容差，避免微小位移被当作拖动而吞掉点击。
@@ -329,9 +330,9 @@ export function installTouchInput({
   function emitTapClick(tap, target, direct = false) {
     state.pos = target;
     pulseCursorClick();
-    pointer('move', 0, tap.mods, 0, direct);
-    pointer('down', 0, tap.mods, 0, direct);
-    pointer('up', 0, tap.mods, 0, direct);
+    pointer('move', 0, tap.mods, 0, direct, false);
+    pointer('down', 0, tap.mods, 0, direct, false);
+    pointer('up', 0, tap.mods, 0, direct, false);
   }
 
   function emitPendingTap(tap, direct = false) {
@@ -563,6 +564,22 @@ export function installTouchInput({
     }
   }
 
+  function pressGestureButton(button, mods) {
+    if (gesture.direct) {
+      state.pos = gesture.target;
+      pointer('move', 0, mods);
+    }
+    pointer('down', button, mods);
+  }
+
+  function clickGesture(button) {
+    if (gesture.direct && !gesture.target) return;
+    const mods = modifiers();
+    pulseCursorClick();
+    pressGestureButton(button, mods);
+    pointer('up', button, mods);
+  }
+
   function endDrag() {
     stopEdgeAutoPan();
     if (gesture?.drag) pointer('up', 0, modifiers());
@@ -587,6 +604,7 @@ export function installTouchInput({
       const caughtInertia = Boolean(inertiaRaf && Math.hypot(inertiaVx, inertiaVy) >= INERTIA_CATCH_SPEED);
       stopPanInertia();
       zoom.stopSettle?.();
+      const previous = gesture;
       endDrag();
       const touches = event.targetTouches;
       const count = touches.length;
@@ -617,12 +635,15 @@ export function installTouchInput({
         start: p,
         direct,
         moved: false,
+        startedAt: previous?.startedAt ?? now,
+        swiped: false,
         drag: false,
         holdArmed: false,
         desktopPending: false,
         desktopPressed: false,
         desktopMoved: false,
         desktopTapState: null,
+        holdReady: false,
         caughtInertia,
         zoomArm,
         zoomAnchor: null,
@@ -637,8 +658,12 @@ export function installTouchInput({
         gesture.kind = 'pan';
       } else if (count === 2) {
         gesture.kind = 'pair';
-        gesture.span = span(touches);
-        gesture.startSpan = gesture.span;
+        gesture.startSpan = span(touches);
+        gesture.moved = Boolean(previous && (
+          previous.count > 1 || previous.holdReady || previous.drag || previous.swiped ||
+          (previous.moved && now - previous.startedAt >= 200)
+        ));
+        if (previous?.holdReady) renderCursor();
         gesture.target = direct ? pointAt(p.x, p.y) : state.pos;
         if (gesture.target) {
           state.pos = gesture.target;
@@ -692,15 +717,23 @@ export function installTouchInput({
           }
         }
       } else {
-        moveMouse(0, 0);
-        pointer('move', 0, modifiers());
-        if (!state.buttons) {
-          holdTimer = setTimeout(() => {
-            if (!gesture) return;
-            gesture.drag = true;
-            pointer('down', 0, modifiers());
-          }, 480);
+        if (direct) {
+          gesture.target = pointAt(p.x, p.y);
+          if (!gesture.target) return;
+          state.pos = gesture.target;
+        } else {
+          moveMouse(0, 0);
+          pointer('move', 0, modifiers());
+          if (state.buttons) return;
         }
+        holdTimer = setTimeout(() => {
+          if (gesture.moved || state.buttons) return;
+          gesture.holdReady = true;
+          gesture.zoomArm = false;
+          clearPendingTap();
+          renderCursor();
+          try { navigator.vibrate?.(4); } catch {}
+        }, direct ? 380 : 480);
       }
     },
     { passive: false },
@@ -726,7 +759,7 @@ export function installTouchInput({
         if (g.kind === 'pair') {
           const totalSpread = Math.abs(distance - g.startSpan);
           const totalTravel = Math.hypot(p.x - g.start.x, p.y - g.start.y);
-          if (Math.max(totalSpread, totalTravel) < 12) return;
+          if (Math.max(totalSpread, totalTravel) < PAIR_TAP_RADIUS) return;
           // Lock once using cumulative motion: spread zooms, parallel motion scrolls.
           g.kind = totalSpread >= totalTravel * 0.7 && totalSpread >= 10 ? 'pinch' : 'scroll';
           if (g.kind === 'pinch') {
@@ -743,13 +776,19 @@ export function installTouchInput({
           send({ type: 'wheel', ...state.pos, dx: -dx, dy: -dy, modifiers: modifiers() });
           trackVelocity(g, dx, dy);
         }
-        g.span = distance;
       } else {
-        if (g.zoomArm && !g.drag) {
+        if (!g.moved && travel < (g.count === 1 ? 5 : 3)) return;
+        if (!g.moved) clearTimeout(holdTimer);
+        if (g.count === 1 && !g.swiped) g.swiped = Math.hypot(p.x - g.start.x, p.y - g.start.y) >= PAIR_TAP_RADIUS;
+        if (g.holdReady) {
+          g.holdReady = false;
+          g.drag = true;
+          pressGestureButton(0, modifiers());
+        }
+        if (g.zoomArm) {
           const totalDx = p.x - g.start.x;
           const totalDy = p.y - g.start.y;
           if (Math.hypot(totalDx, totalDy) < THUMB_ZOOM_ARM_SLOP_PX) return;
-          clearTimeout(holdTimer);
           g.zoomArm = false;
           if (Math.abs(totalDy) >= Math.abs(totalDx) * 0.7) {
             clearPendingTap();
@@ -868,6 +907,10 @@ export function installTouchInput({
           clampCursorToViewport();
           pointer('move', 0, modifiers());
         }
+      } else if (gesture.holdReady) {
+        gesture.holdReady = false;
+        clickGesture(2);
+        if (zoom.isOutOfBounds?.()) zoom.settle?.();
       } else if (!gesture.moved && gesture.caughtInertia) {
         if (gesture.direct && gesture.count === 1 && gesture.target) {
           suppressedTap = {
@@ -894,6 +937,7 @@ export function installTouchInput({
               });
             }
           } else {
+            softKb.resetSoftKeyboardBuffer();
             const tap = {
               target: gesture.target,
               mods: modifiers(),
@@ -916,11 +960,10 @@ export function installTouchInput({
               }
             }
           }
-        } else if (gesture.direct ? Boolean(gesture.target) : (gesture.count === 1 || gesture.target)) {
-          const button = gesture.count === 2 ? 2 : 0;
-          pulseCursorClick();
-          pointer('down', button, modifiers());
-          pointer('up', button, modifiers());
+        } else if (gesture.kind === 'pair') {
+          if (performance.now() - gesture.startedAt < 600) clickGesture(2);
+        } else {
+          clickGesture(0);
         }
         if (zoom.isOutOfBounds?.()) zoom.settle?.();
       } else if (gesture.kind === 'scroll' && gesture.moved) {
@@ -956,6 +999,7 @@ export function installTouchInput({
     zoom.settle?.();
     endDrag();
     gesture = null;
+    renderCursor();
   });
 
   const softKb = installSoftKeyboard({
@@ -998,6 +1042,7 @@ export function installTouchInput({
       stopEdgeAutoPan();
       clearTimeout(holdTimer);
       gesture = null;
+      renderCursor();
     },
     isTouchGestureActive: () => Boolean(gesture),
     ...softKb,
