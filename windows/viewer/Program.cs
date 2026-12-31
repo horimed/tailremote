@@ -8,6 +8,8 @@ using System.IO.Compression;
 using System.Net;
 using System.Net.Sockets;
 using System.Reflection;
+using System.Management;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading;
@@ -21,6 +23,8 @@ namespace TailRemoteViewer
         private readonly string targetHost;
         private readonly string targetOrigin;
         private readonly int preferredPort;
+        private readonly Action returnToLogin;
+        private string returnToken;
         private readonly Dictionary<string, byte[]> assets = new Dictionary<string, byte[]>(StringComparer.OrdinalIgnoreCase);
         private TcpListener listener;
         private Thread acceptThread;
@@ -29,12 +33,23 @@ namespace TailRemoteViewer
         public int Port { get; private set; }
         public string LocalOrigin { get { return "http://127.0.0.1:" + Port; } }
 
-        public ProxyServer(string targetHost, string targetOrigin, int preferredPort)
+        public ProxyServer(string targetHost, string targetOrigin, int preferredPort, Action returnToLogin = null)
         {
             this.targetHost = targetHost;
             this.targetOrigin = targetOrigin;
             this.preferredPort = preferredPort;
+            this.returnToLogin = returnToLogin;
+            returnToken = NewReturnToken();
             LoadAssets();
+        }
+
+        private static string NewReturnToken()
+        {
+            byte[] bytes = new byte[32];
+            using (RNGCryptoServiceProvider rng = new RNGCryptoServiceProvider()) rng.GetBytes(bytes);
+            StringBuilder hex = new StringBuilder(bytes.Length * 2);
+            foreach (byte value in bytes) hex.Append(value.ToString("x2"));
+            return hex.ToString();
         }
 
         private static Dictionary<string, string> CreateMime()
@@ -167,6 +182,19 @@ namespace TailRemoteViewer
             }
             int q = pathQuery.IndexOf('?');
             string pathOnly = q >= 0 ? pathQuery.Substring(0, q) : pathQuery;
+            if (string.Equals(pathOnly, "/__tailremote_viewer/return", StringComparison.OrdinalIgnoreCase))
+            {
+                if (!IsAuthorizedReturnRequest(method, headers))
+                {
+                    WriteError(stream, 403, "Forbidden");
+                    return;
+                }
+                returnToken = NewReturnToken();
+                ServeEmptyJson(stream);
+                Action callback = returnToLogin;
+                if (callback != null) callback();
+                return;
+            }
             string asset;
             if (TryResolveAsset(Uri.UnescapeDataString(pathOnly), out asset))
             {
@@ -181,6 +209,22 @@ namespace TailRemoteViewer
             List<string> list;
             if (headers.TryGetValue(name, out list) && list.Count > 0) return string.Join(", ", list.ToArray());
             return null;
+        }
+
+        private bool IsAuthorizedReturnRequest(string method, Dictionary<string, List<string>> headers)
+        {
+            if (!string.Equals(method, "POST", StringComparison.OrdinalIgnoreCase)) return false;
+            string origin = GetHeader(headers, "Origin");
+            string host = GetHeader(headers, "Host");
+            string site = GetHeader(headers, "Sec-Fetch-Site");
+            string supplied = GetHeader(headers, "X-TailRemote-Viewer-Token");
+            if (!string.Equals(origin, LocalOrigin, StringComparison.OrdinalIgnoreCase)) return false;
+            if (!string.Equals(host, "127.0.0.1:" + Port, StringComparison.OrdinalIgnoreCase)) return false;
+            if (!string.Equals(site, "same-origin", StringComparison.OrdinalIgnoreCase)) return false;
+            if (string.IsNullOrEmpty(supplied) || supplied.Length != returnToken.Length) return false;
+            int diff = 0;
+            for (int i = 0; i < returnToken.Length; i++) diff |= supplied[i] ^ returnToken[i];
+            return diff == 0;
         }
 
         private static byte[] ReadRequestBody(BufferedReader reader, Dictionary<string, List<string>> headers)
@@ -258,7 +302,8 @@ namespace TailRemoteViewer
             if (string.Equals(asset, "index.html", StringComparison.OrdinalIgnoreCase))
             {
                 string html = Encoding.UTF8.GetString(data);
-                string marker = "<script>window.__TAILREMOTE_WINDOWS_VIEWER__=true;</script>";
+                string marker = "<script>window.__TAILREMOTE_WINDOWS_VIEWER__=true;window.__TAILREMOTE_VIEWER_RETURN_TOKEN__='"
+                    + returnToken + "';</script>";
                 int headIndex = html.IndexOf("<head>", StringComparison.OrdinalIgnoreCase);
                 if (headIndex >= 0)
                 {
@@ -279,6 +324,17 @@ namespace TailRemoteViewer
             stream.Write(head, 0, head.Length);
             if (!string.Equals(method, "HEAD", StringComparison.OrdinalIgnoreCase) && data.Length > 0)
                 stream.Write(data, 0, data.Length);
+            stream.Flush();
+        }
+
+        private static void ServeEmptyJson(NetworkStream stream)
+        {
+            byte[] body = Encoding.UTF8.GetBytes("{}");
+            string head = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nCache-Control: no-store\r\nContent-Length: "
+                + body.Length + "\r\nConnection: close\r\n\r\n";
+            byte[] headBytes = Encoding.ASCII.GetBytes(head);
+            stream.Write(headBytes, 0, headBytes.Length);
+            stream.Write(body, 0, body.Length);
             stream.Flush();
         }
 
@@ -677,6 +733,7 @@ namespace TailRemoteViewer
         private readonly int browserDebugPort;
         private ProxyServer server;
         private Process browserProcess;
+        private string browserProfilePath;
         private string currentUrl = "";
         private RoundedPanel inputPanel;
         private Image logoImage;
@@ -1056,6 +1113,7 @@ namespace TailRemoteViewer
             string profile = EnsureWritableDir(
                 Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), @"TailRemoteViewer\browser"),
                 "browser-profile");
+            browserProfilePath = profile;
             Program.WriteLog("LaunchBrowser: exe=" + exe + " profile=" + profile + " url=" + url);
             ProcessStartInfo psi = new ProcessStartInfo();
             psi.FileName = exe;
@@ -1070,29 +1128,87 @@ namespace TailRemoteViewer
         {
             Process process = browserProcess;
             browserProcess = null;
-            if (process == null) return;
-            try
+            string profile = browserProfilePath;
+            browserProfilePath = null;
+            if (process != null)
             {
-                process.Refresh();
-                if (process.HasExited) return;
-                Program.WriteLog("CloseBrowser: closing pid=" + process.Id);
-                if (!process.CloseMainWindow() || !process.WaitForExit(5000))
+                try
                 {
+                    process.Refresh();
                     if (!process.HasExited)
                     {
-                        Program.WriteLog("CloseBrowser: terminating pid=" + process.Id);
-                        process.Kill();
-                        process.WaitForExit(3000);
+                        Program.WriteLog("CloseBrowser: closing pid=" + process.Id);
+                        if (!process.CloseMainWindow() || !process.WaitForExit(5000))
+                        {
+                            if (!process.HasExited)
+                            {
+                                Program.WriteLog("CloseBrowser: terminating pid=" + process.Id);
+                                process.Kill();
+                                process.WaitForExit(3000);
+                            }
+                        }
                     }
                 }
+                catch (Exception ex)
+                {
+                    Program.WriteLog("CloseBrowser failed: " + ex.Message);
+                }
+                finally
+                {
+                    process.Dispose();
+                }
             }
-            catch (Exception ex)
+            if (!string.IsNullOrEmpty(profile)) CloseBrowserProfile(profile);
+        }
+
+        private static void CloseBrowserProfile(string profile)
+        {
+            // Edge/Chrome may hand the window to a different process than the
+            // launcher returned by Process.Start. Match only our dedicated
+            // wrapper profile so normal user browser windows are never touched.
+            for (int attempt = 0; attempt < 2; attempt++)
             {
-                Program.WriteLog("CloseBrowser failed: " + ex.Message);
-            }
-            finally
-            {
-                process.Dispose();
+                List<int> pids = new List<int>();
+                try
+                {
+                    using (ManagementObjectSearcher searcher = new ManagementObjectSearcher(
+                        "SELECT ProcessId, CommandLine FROM Win32_Process WHERE Name = 'msedge.exe' OR Name = 'chrome.exe'"))
+                    using (ManagementObjectCollection rows = searcher.Get())
+                    {
+                        foreach (ManagementObject row in rows)
+                        {
+                            try
+                            {
+                                string commandLine = row["CommandLine"] as string;
+                                if (!string.IsNullOrEmpty(commandLine) &&
+                                    commandLine.IndexOf(profile, StringComparison.OrdinalIgnoreCase) >= 0)
+                                {
+                                    pids.Add(Convert.ToInt32(row["ProcessId"]));
+                                }
+                            }
+                            catch { }
+                        }
+                    }
+                }
+                catch (Exception ex)
+                {
+                    Program.WriteLog("CloseBrowser profile query failed: " + ex.Message);
+                    return;
+                }
+                if (pids.Count == 0) return;
+                Program.WriteLog("CloseBrowser: terminating " + pids.Count + " process(es) for dedicated profile");
+                foreach (int pid in pids)
+                {
+                    try
+                    {
+                        using (Process target = Process.GetProcessById(pid))
+                        {
+                            if (!target.HasExited) target.Kill();
+                        }
+                    }
+                    catch { }
+                }
+                Thread.Sleep(200);
             }
         }
 
@@ -1122,7 +1238,10 @@ namespace TailRemoteViewer
             try
             {
                 Program.WriteLog("Connect: target=" + hostPort + " token=" + token);
-                ProxyServer s = new ProxyServer(hostPort, origin, preferredPort);
+                ProxyServer s = new ProxyServer(hostPort, origin, preferredPort, delegate
+                {
+                    PostToUi(delegate { ReturnToLogin(); });
+                });
                 s.Start();
                 server = s;
                 Program.WriteLog("Connect: proxy listening at " + s.LocalOrigin);
@@ -1305,6 +1424,20 @@ namespace TailRemoteViewer
             LayoutLoginPage();
         }
 
+        private void ReturnToLogin()
+        {
+            Program.WriteLog("Session ended: restoring viewer login");
+            connectGeneration++;
+            CloseBrowserWindow();
+            connectButton.Enabled = true;
+            hostBox.Enabled = true;
+            statusLabel.ForeColor = Color.FromArgb(200, 220, 240);
+            statusLabel.Text = "";
+            TopMost = true;
+            ShowFromTray();
+            UpdatePlaceholder();
+        }
+
         private void OnFormClosing(object sender, FormClosingEventArgs e)
         {
             connectGeneration++;
@@ -1363,11 +1496,13 @@ namespace TailRemoteViewer
             string host = "192.168.1.10:7444";
             string token = "HORIMED";
             int port = 7991;
+            bool returnSecurityOnly = false;
             for (int i = 0; i < args.Length; i++)
             {
                 if (args[i] == "--host" && i + 1 < args.Length) host = args[++i];
                 else if (args[i] == "--token" && i + 1 < args.Length) token = args[++i];
                 else if (args[i] == "--local-port" && i + 1 < args.Length) int.TryParse(args[++i], out port);
+                else if (args[i] == "--return-security-test") returnSecurityOnly = true;
             }
             try
             {
@@ -1377,13 +1512,34 @@ namespace TailRemoteViewer
                 catch (Exception ex) { Console.WriteLine("LOCALAPP_WRITE_FAIL: " + ex.Message); }
                 try { File.WriteAllText("D:\\Common\\viewer-write-test.txt", "x"); Console.WriteLine("DCOMMON_WRITE_OK"); }
                 catch (Exception ex) { Console.WriteLine("DCOMMON_WRITE_FAIL: " + ex.Message); }
-                using (ProxyServer s = new ProxyServer(host, "http://" + host, port))
+                int returnCallbacks = 0;
+                using (ProxyServer s = new ProxyServer(host, "http://" + host, port, delegate
+                {
+                    Interlocked.Increment(ref returnCallbacks);
+                }))
                 {
                     s.Start();
                     WriteLog("selftest proxy started on " + s.LocalOrigin);
                     Console.WriteLine("PORT=" + s.Port);
                     string root = HttpGet(s.LocalOrigin + "/");
                     Console.WriteLine("ROOT_LEN=" + root.Length + " HAS_END_REMOTE=" + root.Contains("endRemote"));
+                    Match returnTokenMatch = Regex.Match(root,
+                        "__TAILREMOTE_VIEWER_RETURN_TOKEN__='([0-9a-f]{64})'");
+                    bool tokenInjected = returnTokenMatch.Success;
+                    int forgedStatus = PostReturnStatus(s.LocalOrigin + "/__tailremote_viewer/return", null, null, null);
+                    string validToken = tokenInjected ? returnTokenMatch.Groups[1].Value : "";
+                    int authorizedStatus = PostReturnStatus(s.LocalOrigin + "/__tailremote_viewer/return",
+                        validToken, s.LocalOrigin, "same-origin");
+                    Thread.Sleep(100);
+                    int replayStatus = PostReturnStatus(s.LocalOrigin + "/__tailremote_viewer/return",
+                        validToken, s.LocalOrigin, "same-origin");
+                    Console.WriteLine("RETURN_SECURITY token=" + tokenInjected + " forged=" + forgedStatus
+                        + " authorized=" + authorizedStatus + " replay=" + replayStatus
+                        + " callbacks=" + returnCallbacks);
+                    if (!tokenInjected || forgedStatus != 403 || authorizedStatus != 200 || replayStatus != 403
+                        || returnCallbacks != 1)
+                        return 1;
+                    if (returnSecurityOnly) return 0;
                     string asset = HttpGet(s.LocalOrigin + "/style.css");
                     Console.WriteLine("CSS_LEN=" + asset.Length + " HAS_SCROLL_LOCK=" + asset.Contains("touch-action: none"));
                     string connect = HttpGetNoRedirect(s.LocalOrigin + "/t/" + token);
@@ -1410,6 +1566,31 @@ namespace TailRemoteViewer
             using (StreamReader r = new StreamReader(resp.GetResponseStream(), Encoding.UTF8))
             {
                 return r.ReadToEnd();
+            }
+        }
+
+        private static int PostReturnStatus(string url, string token, string origin, string site)
+        {
+            try
+            {
+                HttpWebRequest req = (HttpWebRequest)WebRequest.Create(url);
+                req.Proxy = null;
+                req.Method = "POST";
+                req.ContentLength = 0;
+                req.Timeout = 5000;
+                req.ReadWriteTimeout = 5000;
+                if (origin != null) req.Headers["Origin"] = origin;
+                if (site != null) req.Headers["Sec-Fetch-Site"] = site;
+                if (token != null) req.Headers["X-TailRemote-Viewer-Token"] = token;
+                using (HttpWebResponse resp = (HttpWebResponse)req.GetResponse())
+                {
+                    return (int)resp.StatusCode;
+                }
+            }
+            catch (WebException ex)
+            {
+                HttpWebResponse response = ex.Response as HttpWebResponse;
+                return response != null ? (int)response.StatusCode : 0;
             }
         }
 

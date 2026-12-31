@@ -308,6 +308,11 @@ void registerCommonRoutes(http::Server& srv, bool isDirect, HostState& state) {
                .set("pixelWidth", w).set("pixelHeight", h)
                .set("refreshRate", d.refreshRate).set("primary", d.primary).set("isVirtual", false)
                .set("gpu", d.gpu).set("hdr", d.hdr);
+            auto bounds = row.addObj("desktopBounds");
+            bounds.set("x", static_cast<int>(d.bounds.left))
+                  .set("y", static_cast<int>(d.bounds.top))
+                  .set("width", w)
+                  .set("height", h);
         }
         payload.set("connections", static_cast<uint64_t>(sessionRows.size()))
                .set("networkError", netError)

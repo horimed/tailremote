@@ -63,6 +63,7 @@ $cscArgs = @(
     '/reference:System.Windows.Forms.dll'
     '/reference:System.Drawing.dll'
     '/reference:System.IO.Compression.dll'
+    '/reference:System.Management.dll'
     (Join-Path $viewerDir 'Program.cs')
 )
 & $csc @cscArgs

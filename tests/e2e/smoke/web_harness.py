@@ -333,6 +333,9 @@ class SmokeHTTPHandler(http.server.SimpleHTTPRequestHandler):
                         disp["height"] = h
                         disp["pixelWidth"] = w
                         disp["pixelHeight"] = h
+                        if isinstance(disp.get("desktopBounds"), dict):
+                            disp["desktopBounds"]["width"] = w
+                            disp["desktopBounds"]["height"] = h
                     else:
                         scale = 2 if body.get("hiDPI") else 1
                         disp["width"] = w

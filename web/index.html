@@ -176,17 +176,20 @@
           </div>
         </div>
       </div>
-      <button id="endRemote" type="button" aria-label="结束远程会话" title="结束远程会话">
-        <svg class="endIcon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-          <path d="M8 2.25v5" />
-          <path d="M11.25 4.1a5.25 5.25 0 1 1-6.5 0" />
-        </svg>
-        <svg class="reconnectIcon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-          <path d="M13.25 8a5.25 5.25 0 1 1-1.6-3.76" />
-          <path d="M13.5 2.75v2.5H11" />
-        </svg>
-        <span id="endRemoteLabel">结束</span>
-      </button>
+      <div id="cleanTopControls">
+        <button id="endRemote" type="button" aria-label="结束远程会话" title="结束远程会话">
+          <svg class="endIcon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M8 2.25v5" />
+            <path d="M11.25 4.1a5.25 5.25 0 1 1-6.5 0" />
+          </svg>
+          <svg class="reconnectIcon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M13.25 8a5.25 5.25 0 1 1-1.6-3.76" />
+            <path d="M13.5 2.75v2.5H11" />
+          </svg>
+          <span id="endRemoteLabel">结束</span>
+        </button>
+        <div id="cleanDisplayTabs" hidden></div>
+      </div>
       <nav id="toolbar" aria-label="Desktop controls" data-i18n-aria="toolbar.aria">
         <button id="pinBarButton" class="iconOnly" aria-pressed="false" aria-label="Pin toolbar" data-i18n-aria="toolbar.pin" title="Pin toolbar (keep visible)" data-i18n-title="toolbar.pinTitle">
           <svg class="icon pinIcon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">

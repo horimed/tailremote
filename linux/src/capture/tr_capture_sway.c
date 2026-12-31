@@ -105,6 +105,7 @@ int tr_capture_parse_sway_outputs_json(const char *json, size_t json_len,
             if (disp.primary) {
                 any_primary = true;
             }
+            disp.has_bounds = true;
             out[count++] = disp;
         }
     }

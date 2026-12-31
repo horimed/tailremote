@@ -532,6 +532,15 @@ final class PlatformDisplays {
             "primary": id == CGMainDisplayID(), "isVirtual": virtual,
             "canRestore": settings.originalModes?[key].map { !$0.matches(mode) } ?? false,
         ]
+        let desktopBounds = CGDisplayBounds(id)
+        if !desktopBounds.isNull && desktopBounds.width > 0 && desktopBounds.height > 0 {
+            info["desktopBounds"] = [
+                "x": Int(desktopBounds.minX.rounded()),
+                "y": Int(desktopBounds.minY.rounded()),
+                "width": Int(desktopBounds.width.rounded()),
+                "height": Int(desktopBounds.height.rounded()),
+            ]
+        }
         if !virtual, let cgMode {
             info["modes"] = PlatformDisplayMode.compatibleModes(on: id, current: cgMode)
         }

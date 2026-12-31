@@ -5,7 +5,329 @@ from __future__ import annotations
 import time
 from typing import Any
 
-from .web_harness import open_cdp_target
+from .web_harness import close_cdp_target, open_cdp_target
+
+
+def run_display_layout_check(
+    cdp: Any,
+    base_url: str,
+    status_state: dict[str, Any],
+    wait_until: Any,
+) -> None:
+    """Verify desktop bounds render as a selectable, proportional monitor map."""
+    prev_status = dict(status_state)
+    status_state.clear()
+    status_state.update({
+        "name": "layout-host",
+        "platform": "windows",
+        "codecs": ["H264"],
+        "screenRecording": True,
+        "accessibility": True,
+        "virtualDisplays": True,
+        "displayModes": True,
+        "sameDevice": False,
+        "displays": [
+            {
+                "id": "left", "name": "Left Display", "width": 1920, "height": 1080,
+                "pixelWidth": 1920, "pixelHeight": 1080, "primary": False, "isVirtual": False,
+                "desktopBounds": {"x": -1920, "y": 180, "width": 1920, "height": 1080},
+            },
+            {
+                "id": "main", "name": "Main Display", "width": 1920, "height": 1080,
+                "pixelWidth": 1920, "pixelHeight": 1080, "primary": True, "isVirtual": False,
+                "desktopBounds": {"x": 0, "y": 0, "width": 1920, "height": 1080},
+            },
+            {
+                "id": "right", "name": "Right Display", "width": 1920, "height": 1080,
+                "pixelWidth": 1920, "pixelHeight": 1080, "primary": False, "isVirtual": False,
+                "desktopBounds": {"x": 1920, "y": 180, "width": 1920, "height": 1080},
+            },
+        ],
+        "language": "en",
+        "update": None,
+    })
+    for display in status_state["displays"]:
+        display["modes"] = [{"width": 1920, "height": 1080}, {"width": 1280, "height": 720}]
+    target_id, sid = open_cdp_target(cdp)
+    try:
+        cdp.call("Page.addScriptToEvaluateOnNewDocument", {
+            "source": "RTCPeerConnection.prototype.createOffer = () => new Promise(() => {});",
+        }, session_id=sid)
+        cdp.call("Page.navigate", {"url": f"{base_url}/display/left"}, session_id=sid)
+        wait_until(
+            lambda: cdp.evaluate(
+                "document.getElementById('cleanDisplayTabs')?.hidden === false && document.querySelectorAll('#cleanDisplayTabs .cleanDisplayTab').length === 3",
+                sid,
+            ),
+            "Timed out waiting for the clean-view monitor numbers",
+        )
+        tabs = cdp.evaluate(
+            """(() => {
+              const container = document.getElementById('cleanDisplayTabs');
+              const end = document.getElementById('endRemote').getBoundingClientRect();
+              const rect = container.getBoundingClientRect();
+              const buttons = [...container.querySelectorAll('.cleanDisplayTab')];
+              const first = buttons[0].getBoundingClientRect();
+              const second = buttons[1].getBoundingClientRect();
+              const active = container.querySelector('.cleanDisplayTab[aria-current="true"]');
+              return {
+                texts: buttons.map((node) => node.textContent),
+                ids: buttons.map((node) => node.dataset.displayId),
+                active: active?.dataset.displayId,
+                title: container.querySelector('[data-display-id="left"]')?.title,
+                belowClose: rect.top >= end.bottom + 4,
+                vertical: second.top >= first.bottom,
+                containerTransparent: getComputedStyle(container).backgroundColor === 'rgba(0, 0, 0, 0)'
+                  && getComputedStyle(container).borderTopWidth === '0px'
+                  && getComputedStyle(container).boxShadow === 'none',
+                activeTransparent: getComputedStyle(active).backgroundColor === 'rgba(0, 0, 0, 0)',
+                endIconOnly: getComputedStyle(document.getElementById('endRemote')).backgroundColor === 'rgba(0, 0, 0, 0)'
+                  && getComputedStyle(document.getElementById('endRemote')).borderTopWidth === '0px'
+                  && getComputedStyle(document.getElementById('endRemoteLabel')).display === 'none',
+                legacySwitcherPresent: Boolean(document.getElementById('cleanDisplaySwitcher')),
+              };
+            })()""",
+            sid,
+        )
+        if tabs != {
+            "texts": ["①", "②", "③"],
+            "ids": ["left", "main", "right"],
+            "active": "left",
+            "title": "Left Display · 1920 × 1080",
+            "belowClose": True,
+            "vertical": True,
+            "containerTransparent": True,
+            "activeTransparent": True,
+            "endIconOnly": True,
+            "legacySwitcherPresent": False,
+        }:
+            raise RuntimeError(f"Unexpected clean-view monitor numbers: {tabs!r}")
+
+        cdp.evaluate("document.querySelector('#cleanDisplayTabs [data-display-id=\"main\"]').click()", sid)
+        wait_until(
+            lambda: cdp.evaluate(
+                "location.pathname === '/display/main' && document.querySelector('#cleanDisplayTabs .cleanDisplayTab.active')?.dataset.displayId === 'main'",
+                sid,
+            ),
+            "Timed out switching monitors from a clean-view number",
+        )
+        cdp.evaluate("document.querySelector('#cleanDisplayTabs [data-display-id=\"main\"]').click()", sid)
+        wait_until(
+            lambda: cdp.evaluate(
+                "document.getElementById('panel').open && document.querySelectorAll('.displayMap.panelMap .displayMapScreen').length === 3",
+                sid,
+            ),
+            "Timed out waiting for the Display panel monitor map",
+        )
+        panel = cdp.evaluate(
+            """(() => {
+              const canvas = document.querySelector('.displayMap.panelMap .displayMapCanvas');
+              const area = canvas.getBoundingClientRect();
+              const screen = (id) => canvas.querySelector(`[data-display-id="${id}"]`).getBoundingClientRect();
+              const main = screen('main');
+              const left = screen('left');
+              return {
+                ids: [...canvas.querySelectorAll('.displayMapScreen')].map((node) => node.dataset.displayId),
+                active: canvas.querySelector('.displayMapScreen[aria-current="true"]')?.dataset.displayId,
+                indexes: [...document.querySelectorAll('.displayRowIndex')].map((node) => node.textContent),
+                width: area.width,
+                height: area.height,
+                mainLeft: (main.left - area.left) / area.width,
+                leftTop: (left.top - area.top) / area.height,
+                tabsHidden: getComputedStyle(document.getElementById('cleanDisplayTabs')).display === 'none',
+              };
+            })()""",
+            sid,
+        )
+        if (
+            panel["ids"] != ["left", "main", "right"]
+            or panel["active"] != "main"
+            or panel["indexes"] != ["1", "2", "3"]
+            or panel["width"] < 100
+            or panel["height"] < 20
+            or abs(panel["mainLeft"] - 1 / 3) > 0.02
+            or abs(panel["leftTop"] - 1 / 7) > 0.02
+            or panel["tabsHidden"] is not True
+        ):
+            raise RuntimeError(f"Display panel map and list are out of sync: {panel!r}")
+
+        cdp.evaluate(
+            """(() => {
+              window.__layoutOrigFetch = window.fetch;
+              window.__virtualPostSeen = false;
+              window.fetch = (...args) => {
+                const url = typeof args[0] === 'string' ? args[0] : args[0]?.url || '';
+                const method = args[1]?.method || 'GET';
+                if (url === '/api/displays' && method === 'POST') {
+                  window.__virtualPostSeen = true;
+                  return new Promise((resolve) => {
+                    window.__finishVirtualCreate = () => resolve(new Response(
+                      JSON.stringify({error: 'Virtual Display Driver is not installed.', code: 'vdd-not-installed'}),
+                      {status: 412, headers: {'Content-Type': 'application/json'}},
+                    ));
+                  });
+                }
+                return window.__layoutOrigFetch(...args);
+              };
+              document.querySelector('.addVirtualRow').click();
+            })()""",
+            sid,
+        )
+        wait_until(
+            lambda: cdp.evaluate("window.__virtualPostSeen === true", sid),
+            "Timed out waiting for virtual display creation request",
+        )
+        pending = cdp.evaluate(
+            """(() => {
+              const add = document.querySelector('.addVirtualRow');
+              return {
+                open: document.getElementById('panel').open,
+                text: add?.textContent,
+                busy: add?.getAttribute('aria-busy'),
+                disabled: add?.disabled,
+              };
+            })()""",
+            sid,
+        )
+        if pending != {
+            "open": True,
+            "text": "Creating virtual display…",
+            "busy": "true",
+            "disabled": True,
+        }:
+            raise RuntimeError(f"Virtual display creation did not show visible progress: {pending!r}")
+        cdp.evaluate("window.__finishVirtualCreate()", sid)
+        wait_until(
+            lambda: cdp.evaluate(
+                "document.querySelector('.displayError')?.textContent?.includes('Virtual Display Driver') && document.querySelector('.addVirtualRow')?.getAttribute('aria-busy') === null",
+                sid,
+            ),
+            "Timed out waiting for the visible virtual display creation error",
+        )
+        if cdp.evaluate("document.getElementById('panel').open !== true || document.querySelector('.addVirtualRow').disabled", sid):
+            raise RuntimeError("Virtual display failure did not keep the panel open with a retryable button")
+
+        cdp.evaluate(
+            """(() => {
+              window.__mapBeforeMode = document.querySelector('.displayMap.panelMap');
+              const select = document.querySelector('#panelContent select[aria-label="Host resolution"]');
+              select.value = '1280 × 720';
+              select.dispatchEvent(new Event('change', {bubbles: true}));
+            })()""",
+            sid,
+        )
+        wait_until(
+            lambda: cdp.evaluate(
+                "document.querySelector('.displayRow.active .rowMeta')?.textContent?.includes('1280 × 720') === true && document.querySelector('.displayMap.panelMap') !== window.__mapBeforeMode",
+                sid,
+            ),
+            "Display modes stayed bound to a stale selection generation after virtual display creation failed",
+        )
+        cdp.evaluate(
+            """(() => {
+              if (window.__layoutOrigFetch) {
+                window.fetch = window.__layoutOrigFetch;
+                delete window.__layoutOrigFetch;
+              }
+            })()""",
+            sid,
+        )
+        # Even a programmatic click on a hidden number must close the panel and
+        # use the current tab implementation rather than leaving it stale.
+        cdp.evaluate("document.querySelector('#cleanDisplayTabs [data-display-id=\"right\"]').click()", sid)
+        wait_until(
+            lambda: cdp.evaluate(
+                "!document.getElementById('panel').open && location.pathname === '/display/right'",
+                sid,
+            ),
+            "Timed out switching from the still-open Display panel",
+        )
+        cdp.evaluate("document.querySelector('#cleanDisplayTabs [data-display-id=\"right\"]').click()", sid)
+        wait_until(
+            lambda: cdp.evaluate(
+                "document.getElementById('panel').open && document.querySelectorAll('.displayMap.panelMap .displayMapScreen').length === 3",
+                sid,
+            ),
+            "Timed out reopening the Display panel from the active number",
+        )
+        cdp.evaluate("document.querySelector('.displayMap.panelMap [data-display-id=\"left\"]').click()", sid)
+        wait_until(
+            lambda: cdp.evaluate(
+                "!document.getElementById('panel').open && location.pathname === '/display/left'",
+                sid,
+            ),
+            "Timed out selecting a monitor from the Display panel map",
+        )
+
+        cdp.evaluate(
+            """(() => {
+              window.__wrapperFetch = window.fetch;
+              window.__returnRequested = false;
+              window.__returnTokenOk = false;
+              window.__wrapperCloseCalled = false;
+              window.close = () => { window.__wrapperCloseCalled = true; };
+              window.__TAILREMOTE_WINDOWS_VIEWER__ = true;
+              window.__TAILREMOTE_VIEWER_RETURN_TOKEN__ = 'test-return-token';
+              window.fetch = (...args) => {
+                const url = typeof args[0] === 'string' ? args[0] : args[0]?.url || '';
+                const method = args[1]?.method || 'GET';
+                if (url === '/__tailremote_viewer/return' && method === 'POST') {
+                  window.__returnRequested = true;
+                  window.__returnTokenOk = args[1]?.headers?.['X-TailRemote-Viewer-Token'] === 'test-return-token';
+                  return Promise.resolve(new Response('{}', {status: 200, headers: {'Content-Type': 'application/json'}}));
+                }
+                return window.__wrapperFetch(...args);
+              };
+              document.getElementById('endRemote').click();
+            })()""",
+            sid,
+        )
+        wait_until(
+            lambda: cdp.evaluate("window.__returnRequested === true && window.__returnTokenOk === true && window.__wrapperCloseCalled === true", sid),
+            "Timed out asking the Windows viewer wrapper to restore its login window",
+        )
+        wrapper_state = cdp.evaluate(
+            "({ requested: window.__returnRequested, tokenOk: window.__returnTokenOk, closeCalled: window.__wrapperCloseCalled, path: location.pathname, clean: document.body.classList.contains('clean-view') })",
+            sid,
+        )
+        if wrapper_state != {
+            "requested": True,
+            "tokenOk": True,
+            "closeCalled": True,
+            "path": "/display/left",
+            "clean": True,
+        }:
+            raise RuntimeError(f"Wrapped viewer ending took the wrong path: {wrapper_state!r}")
+
+        cdp.evaluate(
+            """(() => {
+              window.__TAILREMOTE_WINDOWS_VIEWER__ = false;
+              window.fetch = window.__wrapperFetch;
+              window.close = () => {};
+              document.getElementById('endRemote').click();
+            })()""",
+            sid,
+        )
+        wait_until(
+            lambda: cdp.evaluate("location.href === 'about:blank'", sid),
+            "Timed out clearing a non-wrapper viewer after ending the session",
+        )
+    finally:
+        status_state.clear()
+        status_state.update(prev_status)
+        try:
+            cdp.evaluate(
+                """(() => {
+                  if (window.__layoutOrigFetch) {
+                    window.fetch = window.__layoutOrigFetch;
+                    delete window.__layoutOrigFetch;
+                  }
+                })()""",
+                sid,
+            )
+        except Exception:
+            pass
+        close_cdp_target(cdp, target_id, sid)
 
 
 def run_display_panel_scroll_check(

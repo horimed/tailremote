@@ -1,17 +1,32 @@
+import { computeDisplayLayout, createDisplayMap, formatDisplayTooltip } from './display-layout.js';
+
+export { formatDisplayTooltip };
+
 const SVG_NS = 'http://www.w3.org/2000/svg';
 
 export const MAX_INLINE_DISPLAYS = 4;
 
-export function formatDisplayTooltip(display) {
-  const name = display?.name || '';
-  const w = Number(display?.width);
-  const h = Number(display?.height);
-  if (w > 0 && h > 0) return name ? `${name} · ${w} × ${h}` : `${w} × ${h}`;
-  return name;
-}
-
 export function shouldShowInlineSwitcher(displays, phoneViewer = false) {
   return !phoneViewer && Array.isArray(displays) && displays.length >= 2 && displays.length <= MAX_INLINE_DISPLAYS;
+}
+
+function displaySignature(displays) {
+  return JSON.stringify(
+    displays.map((d) => [
+      d.id,
+      d.name || '',
+      d.width || 0,
+      d.height || 0,
+      d.pixelWidth || 0,
+      d.pixelHeight || 0,
+      d.refreshRate || 0,
+      Boolean(d.isVirtual),
+      Boolean(d.primary),
+      Boolean(d.hdr),
+      Boolean(d.canRestore),
+      d.desktopBounds || null,
+    ]),
+  );
 }
 
 function createDisplayIcon(isVirtual) {
@@ -48,6 +63,7 @@ export function installDisplaySwitcher({
   getHost,
   getDisplay,
   phoneViewer = false,
+  getGroupLabel,
   onSelectDisplay,
   onOpenPanel,
   onClosePanel,
@@ -81,30 +97,120 @@ export function installDisplaySwitcher({
       return false;
     }
 
-    const signature = displays
-      .map((d) => `${d.id}\0${d.name || ''}\0${d.width || 0}x${d.height || 0}\0${d.isVirtual ? 1 : 0}`)
-      .join('\n');
+    const signature = displaySignature(displays);
 
     if (signature !== lastSignature) {
-      const buttons = displays.map((d, index) => {
+      const activate = (display, button) => {
+        if (display.id === getDisplay()?.id) {
+          onOpenPanel?.(moreButton);
+          return;
+        }
+        onClosePanel?.();
+        onSelectDisplay?.(display);
+        restoreStageFocus?.(button);
+      };
+      const layout = computeDisplayLayout(displays);
+      const map = layout?.aspect >= 1.2
+        ? createDisplayMap(displays, {
+            currentId: activeId,
+            className: 'toolbarMap',
+            ariaLabel: getGroupLabel?.(),
+            fitHeight: 21,
+            onSelect: (selected, _event, button) => {
+              const live = (getHost()?.displays || []).find((item) => item.id === selected.id);
+              if (live) activate(live, button);
+            },
+          })
+        : null;
+      if (map) {
+        items.replaceChildren(map);
+      } else {
+        const buttons = displays.map((d, index) => {
+          const button = document.createElement('button');
+          button.type = 'button';
+          button.className = 'disp-item';
+          button.dataset.displayId = d.id;
+          button.dataset.virtual = d.isVirtual ? 'true' : 'false';
+          const tooltip = formatDisplayTooltip(d);
+          if (tooltip) {
+            button.title = tooltip;
+            button.setAttribute('aria-label', tooltip);
+          }
+          const num = document.createElement('span');
+          num.textContent = String(index + 1);
+          button.append(createDisplayIcon(Boolean(d.isVirtual)), num);
+          button.onclick = () => {
+            const live = (getHost()?.displays || []).find((item) => item.id === d.id);
+            if (live) activate(live, button);
+          };
+          return button;
+        });
+        items.replaceChildren(...buttons);
+      }
+      lastSignature = signature;
+    }
+
+    for (const button of items.querySelectorAll('[data-display-id]')) {
+      const isCurrent = button.dataset?.displayId === activeId;
+      button.classList.toggle('active', isCurrent);
+      if (isCurrent) button.setAttribute('aria-current', 'true');
+      else button.removeAttribute('aria-current');
+    }
+    for (const frame of items.querySelectorAll('.displayMapSharedFrame')) {
+      frame.classList.toggle('active', Boolean(frame.querySelector('.displayMapHotspot.active')));
+    }
+    return true;
+  }
+
+  return { refresh };
+}
+
+export function cleanDisplayNumber(index) {
+  return index >= 0 && index < 20 ? String.fromCodePoint(0x2460 + index) : String(index + 1);
+}
+
+export function shouldShowCleanDisplayTabs(displays, activeId) {
+  return Boolean(activeId) && Array.isArray(displays) && displays.length > 1;
+}
+
+export function installCleanDisplayTabs({
+  container,
+  getHost,
+  getDisplay,
+  onSelectDisplay,
+  onOpenPanel,
+  onClosePanel,
+  restoreStageFocus,
+}) {
+  let lastSignature = '';
+
+  function refresh() {
+    const displays = getHost()?.displays || [];
+    const activeId = getDisplay()?.id ?? null;
+    const visible = shouldShowCleanDisplayTabs(displays, activeId);
+    container.hidden = !visible;
+    if (!visible) {
+      container.replaceChildren();
+      lastSignature = '';
+      return false;
+    }
+
+    const signature = displaySignature(displays);
+    if (signature !== lastSignature) {
+      const buttons = displays.map((display, index) => {
         const button = document.createElement('button');
         button.type = 'button';
-        button.className = 'disp-item';
-        button.dataset.displayId = d.id;
-        button.dataset.virtual = d.isVirtual ? 'true' : 'false';
-        const tooltip = formatDisplayTooltip(d);
-        if (tooltip) {
-          button.title = tooltip;
-          button.setAttribute('aria-label', tooltip);
-        }
-        const num = document.createElement('span');
-        num.textContent = String(index + 1);
-        button.append(createDisplayIcon(Boolean(d.isVirtual)), num);
+        button.className = 'cleanDisplayTab';
+        button.dataset.displayId = display.id;
+        button.textContent = cleanDisplayNumber(index);
+        const label = formatDisplayTooltip(display) || display.name || String(index + 1);
+        button.title = label;
+        button.setAttribute('aria-label', `${index + 1}. ${label}`);
         button.onclick = () => {
-          const live = (getHost()?.displays || []).find((item) => item.id === d.id);
+          const live = (getHost()?.displays || []).find((item) => item.id === display.id);
           if (!live) return;
           if (live.id === getDisplay()?.id) {
-            onOpenPanel?.(moreButton);
+            onOpenPanel?.(button);
             return;
           }
           onClosePanel?.();
@@ -113,12 +219,12 @@ export function installDisplaySwitcher({
         };
         return button;
       });
-      items.replaceChildren(...buttons);
+      container.replaceChildren(...buttons);
       lastSignature = signature;
     }
 
-    for (const button of items.children) {
-      const isCurrent = button.dataset?.displayId === activeId;
+    for (const button of container.querySelectorAll('[data-display-id]')) {
+      const isCurrent = button.dataset.displayId === activeId;
       button.classList.toggle('active', isCurrent);
       if (isCurrent) button.setAttribute('aria-current', 'true');
       else button.removeAttribute('aria-current');

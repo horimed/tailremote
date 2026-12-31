@@ -1,7 +1,7 @@
 import { api, readStorage, writeStorage } from './api.js';
 import { setAudioOffer } from './codec.js';
 import { resolveOfferMaxSize, sameOfferMaxSize, viewerMatchTarget } from './display-mode.js';
-import { installDisplaySwitcher } from './display-switcher.js';
+import { installCleanDisplayTabs, installDisplaySwitcher } from './display-switcher.js';
 import { initLanguage, onLanguageChange, t } from './i18n.js';
 import { createZoom, createDesktopView } from './zoom.js';
 import { installInput } from './input.js';
@@ -74,7 +74,11 @@ function startViewer() {
   const stage = $('stage');
   const toolbar = $('toolbar');
   const panel = $('panel');
-  let host, display, prefs, input, panels, transfer, displaySwitcher, session, overlay;
+  let host, display, prefs, input, panels, transfer, displaySwitcher, cleanDisplayTabs, session, overlay;
+  const refreshDisplaySwitchers = () => {
+    displaySwitcher?.refresh();
+    cleanDisplayTabs?.refresh();
+  };
   let hideTimer;
   let viewerHz = 60;
   let viewerHzPending = true;
@@ -88,7 +92,7 @@ function startViewer() {
   const setDisplay = (next) => {
     display = next;
     syncCursorBaked();
-    displaySwitcher?.refresh();
+    refreshDisplaySwitchers();
   };
   const getPrefs = () => prefs;
   let swapCtrlCmd = readStorage('localStorage', 'tailremote.swapCtrlCmd') === '1';
@@ -233,7 +237,10 @@ function startViewer() {
     !document.fullscreenElement &&
     (window.matchMedia('(display-mode: fullscreen)').matches ||
       (window.innerWidth >= screen.width - 2 && window.innerHeight >= screen.availHeight - 2));
-  const setCleanView = (on) => document.body.classList.toggle('clean-view', Boolean(on));
+  const setCleanView = (on) => {
+    if (on) document.body.classList.add('clean-view');
+    else document.body.classList.remove('clean-view');
+  };
   const syncFullscreenButton = () => {
     const active = Boolean(document.fullscreenElement);
     const hideFull = !document.fullscreenEnabled || isMacStandalone() || (!active && isOsFullscreen());
@@ -248,7 +255,7 @@ function startViewer() {
     syncFullscreenButton();
     refreshBadges();
     // Clean mode is permanent for this viewer: the original TailRemote UI
-    // must stay hidden while connecting, connected, reconnecting and ended.
+    // must stay hidden while connecting, connected and reconnecting.
     setCleanView(true);
     if (active) {
       navigator.keyboard?.lock?.()?.catch?.(() => {});
@@ -395,7 +402,7 @@ function startViewer() {
     session.stopSession();
     display = null;
     syncCursorBaked();
-    displaySwitcher?.refresh();
+    refreshDisplaySwitchers();
     prefs = null;
     session.setSuppressAutoReconnect(true);
     try {
@@ -493,8 +500,13 @@ function startViewer() {
         : host.name + ' · TailRemote';
     if (!touchViewer) zoom.setViewMode(prefs.view);
     setLabel('displayButton', display.name);
-    $('displayButton').title = t('toolbar.displayTitle');
-    displaySwitcher?.refresh();
+    const displayButton = $('displayButton');
+    const displayCount = host.displays.length;
+    displayButton.title = t('toolbar.displayTitle');
+    displayButton.classList.toggle('hasDisplayCount', displayCount > 1);
+    if (displayCount > 1) displayButton.dataset.displayCount = String(displayCount);
+    else delete displayButton.dataset.displayCount;
+    refreshDisplaySwitchers();
     refreshBadges();
     refreshTouchMode();
     refreshSound();
@@ -564,7 +576,7 @@ function startViewer() {
             session.stopSession();
             display = null;
             syncCursorBaked();
-            displaySwitcher?.refresh();
+            refreshDisplaySwitchers();
             prefs = null;
             session.setSuppressAutoReconnect(true);
             showNoDisplay(status);
@@ -650,17 +662,29 @@ function startViewer() {
     }
     session.setSuppressAutoReconnect(true);
     session.stopSession();
-    // Close the tab when the browser allows it (script-opened windows/PWAs).
+    if (window.__TAILREMOTE_WINDOWS_VIEWER__ === true) {
+      // The Windows wrapper owns both the login window and the browser app.
+      // Ask its loopback proxy to close the browser and reveal the logo page.
+      const closeWebViewer = () => {
+        try { window.close(); } catch {}
+      };
+      fetch('/__tailremote_viewer/return', {
+        method: 'POST',
+        cache: 'no-store',
+        keepalive: true,
+        headers: { 'X-TailRemote-Viewer-Token': window.__TAILREMOTE_VIEWER_RETURN_TOKEN__ || '' },
+      })
+        .then(closeWebViewer, closeWebViewer);
+      return;
+    }
+    // Viewer windows opened by the native apps can close themselves. Do not
+    // replace the session with an ended-state page when they do.
     try { window.close(); } catch {}
-    // Browsers refuse window.close() on ordinary tabs. Do not fall back to
-    // about:blank or the original TailRemote UI: leave a clean ended screen.
+    // Browsers refuse window.close() for ordinary tabs. Clear the interface
+    // rather than restoring the ended-state viewer page.
     setTimeout(() => {
-      if (document.hidden) return;
-      if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
-      setCleanView(true);
-      overlay.showConnection(t('conn.ended'), true);
-      $('reconnect').hidden = true;
-      setEndRemoteMode(true);
+      if (window.closed) return;
+      location.replace('about:blank');
     }, 250);
   };
   $('switchDirection').onclick = () => session.connect(true);
@@ -751,7 +775,7 @@ function startViewer() {
     getHost,
     setHost: (next) => {
       host = next;
-      displaySwitcher?.refresh();
+      refreshDisplaySwitchers();
     },
     getDisplay,
     setDisplay,
@@ -776,7 +800,6 @@ function startViewer() {
     scheduleHide,
     clearHideTimer: () => clearTimeout(hideTimer),
     onHostUpdate: overlay.receiveHostUpdate,
-    showToast: (msg, ms) => transfer.showToast(msg, ms),
     restoreStageFocus,
   });
   displaySwitcher = installDisplaySwitcher({
@@ -787,11 +810,21 @@ function startViewer() {
     getHost,
     getDisplay,
     phoneViewer,
+    getGroupLabel: () => t('panel.displays'),
     onSelectDisplay: (nextDisplay) => selectDisplay(nextDisplay, true),
     onOpenPanel: (trigger) => panels.openDisplayPanel(trigger),
     onClosePanel: () => panels.closePanel(),
     restoreStageFocus,
     getMoreLabel: () => t('toolbar.displayTitle'),
+  });
+  cleanDisplayTabs = installCleanDisplayTabs({
+    container: $('cleanDisplayTabs'),
+    getHost,
+    getDisplay,
+    onSelectDisplay: (nextDisplay) => selectDisplay(nextDisplay, true),
+    onOpenPanel: (trigger) => panels.openDisplayPanel(trigger),
+    onClosePanel: () => panels.closePanel(),
+    restoreStageFocus,
   });
   const { refreshTouchMode } = installMobileUI({
     touchViewer,
@@ -815,9 +848,14 @@ function startViewer() {
   onLanguageChange(() => {
     if (display) {
       setLabel('displayButton', display.name);
-      $('displayButton').title = t('toolbar.displayTitle');
+      const displayButton = $('displayButton');
+      const displayCount = host?.displays?.length || 0;
+      displayButton.title = t('toolbar.displayTitle');
+      displayButton.classList.toggle('hasDisplayCount', displayCount > 1);
+      if (displayCount > 1) displayButton.dataset.displayCount = String(displayCount);
+      else delete displayButton.dataset.displayCount;
     }
-    displaySwitcher?.refresh();
+    refreshDisplaySwitchers();
     refreshBadges();
     if (prefs) refreshSound();
     refreshPin();

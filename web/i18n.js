@@ -106,7 +106,9 @@ const EN_DICT = {
   "panel.openNamedNewTab": "Open {name} in new tab",
   "panel.removeVirtual": "Remove virtual display",
   "panel.addVirtualRow": "+ Add virtual display",
+  "panel.addingVirtual": "Creating virtual display…",
   "panel.addingVirtualDriver": "Setting up virtual display… approve any Windows driver prompt if shown",
+  "panel.virtualDriverMissing": "Virtual Display Driver is not installed on the Windows host. Open TailRemote on that computer and install it from the host panel.",
   "panel.addVirtualTitle": "Create a virtual display matched 1:1 to this screen",
   "panel.streamMode": "Mode",
   "panel.auto": "Maxxing",
@@ -437,7 +439,7 @@ export function localizeError(raw, code, status) {
   }
   if (code === 'no-physical-monitor') return t('mode.noPhysicalMonitor');
   if (code === 'vdd-not-installed') {
-    return "Virtual display isn't installed yet. Add it in TailRemote on Windows.";
+    return t('panel.virtualDriverMissing');
   }
   if (code === 'reverse-control') {
     return 'Another device is already controlling this host.';
