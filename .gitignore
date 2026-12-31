@@ -7,3 +7,10 @@ macos/dist/
 __pycache__/
 dist/
 tailrtc/.deps/
+android/.gradle/
+android/build/
+android/app/build/
+android/local.properties
+android/.idea/
+android/*.iml
+android/captures/

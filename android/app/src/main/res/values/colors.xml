@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="login_input_fill">#0B1D31</color>
+    <color name="login_input_border">#466C92</color>
+    <color name="login_text">#E8F2FF</color>
+    <color name="login_hint">#C8E0F7</color>
+    <color name="status_text">#C8DCF0</color>
+    <color name="status_success">#8CEBB4</color>
+    <color name="status_warning">#FFBE78</color>
+    <color name="status_error">#FFAA96</color>
+    <color name="footer_text">#91ADC6</color>
+    <color name="viewer_background">#000000</color>
+</resources>

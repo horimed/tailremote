@@ -1,0 +1,5 @@
+// Top-level build file. The Android viewer is a dependency-free WebView wrapper
+// around the repository's existing web/ viewer, mirroring windows/viewer.
+plugins {
+    id 'com.android.application' version '8.7.3' apply false
+}
