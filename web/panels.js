@@ -1,5 +1,6 @@
 import { installBarDrag } from './mobile-ui.js';
 import { api } from './api.js';
+import { createDisplayMap } from './display-layout.js';
 import { displayModeControls, getDisplayModeVersion, resolveOfferMaxSize, viewerMatchTarget, windowsDisplayModes } from './display-mode.js';
 import { localizeError, onLanguageChange, t } from './i18n.js';
 import { el, formatNetworkPath, renderStreamPanel, segmentedField } from './panel-stream.js';
@@ -65,7 +66,6 @@ export function installPanels({
   scheduleHide,
   clearHideTimer,
   onHostUpdate,
-  showToast,
   restoreStageFocus,
 }) {
   installBarDrag(toolbar, clearHideTimer, scheduleHide, restoreStageFocus);
@@ -163,12 +163,14 @@ export function installPanels({
     activeTrigger = trigger || null;
     if (activeTrigger) activeTrigger.setAttribute('aria-expanded', 'true');
     if (!panel.open) panel.show();
+    document.body.classList.add('panel-open');
     clearHideTimer();
     return true;
   }
 
   panel.addEventListener('close', () => {
     if (panel.open) return;
+    document.body.classList.remove('panel-open');
     delete panel.dataset.kind;
     disposeModes();
     syncDataSaverUi = null;
@@ -212,7 +214,20 @@ export function installPanels({
     const renderDisplayList = (hostData) => {
       const nodes = [];
       const activeDisplay = getDisplay();
-      for (const d of hostData.displays || []) {
+      const displays = hostData.displays || [];
+      const map = createDisplayMap(displays, {
+        currentId: activeDisplay?.id,
+        className: 'panelMap',
+        ariaLabel: t('panel.displays'),
+        fitHeight: 142,
+        onSelect: (selected) => {
+          if (selected.id === getDisplay()?.id) return;
+          closePanel();
+          selectDisplay(selected, true);
+        },
+      });
+      if (map) nodes.push(map);
+      for (const [index, d] of displays.entries()) {
         const isCurrent = d.id === activeDisplay?.id;
         const row = el('div', null, 'displayRow' + (isCurrent ? ' active' : ''));
         const main = el('button', null, 'displayRowMain');
@@ -224,6 +239,7 @@ export function installPanels({
           el('span', d.name, 'rowTitle'),
           el('span', formatDisplayMeta(d), 'rowMeta'),
         );
+        if (displays.length > 1) main.append(el('span', String(index + 1), 'displayRowIndex'));
         main.append(info);
         main.onclick = () => {
           if (d.id === getDisplay()?.id) return;
@@ -287,28 +303,41 @@ export function installPanels({
           clearDisplayError();
           creatingVirtualDisplay = true;
           add.disabled = true;
+          add.classList.add('busy');
+          add.setAttribute('aria-busy', 'true');
+          add.textContent = t('panel.addingVirtual');
           const creationGeneration = beginSelection();
-          closePanel();
           const driverHintTimer =
-            hostData.platform === 'windows' && showToast
+            hostData.platform === 'windows'
               ? setTimeout(() => {
-                  if (isSelectionCurrent(creationGeneration)) showToast(t('panel.addingVirtualDriver'), 8000);
+                  if (isSelectionCurrent(creationGeneration) && add.isConnected) {
+                    add.textContent = t('panel.addingVirtualDriver');
+                  }
                 }, 1000)
               : null;
+          let created = null;
           try {
-            const created = await api('/api/displays', 'POST', viewerMatchTarget(hostData.platform, { virtual: true }));
-            if (!isSelectionCurrent(creationGeneration)) return;
-            await selectDisplay(created, true, creationGeneration);
+            created = await api('/api/displays', 'POST', viewerMatchTarget(hostData.platform, { virtual: true }));
           } catch (error) {
             if (!isSelectionCurrent(creationGeneration)) return;
-            if (showToast) showToast(error.message, 5000);
-            else showDisplayError(error.message);
+            showDisplayError(error.message);
+            // beginSelection() retired the controls created for the previous
+            // generation. Rebind them so retry failures do not silently
+            // disable resolution/orientation changes.
+            if (modeHost?.isConnected) renderModeControls(getHost());
           } finally {
             creatingVirtualDisplay = false;
             if (driverHintTimer) clearTimeout(driverHintTimer);
-            const activeAdd = content.querySelector('.addVirtualRow');
-            if (activeAdd) activeAdd.disabled = false;
+            if (add.isConnected) {
+              add.disabled = false;
+              add.classList.remove('busy');
+              add.removeAttribute('aria-busy');
+              add.textContent = t('panel.addVirtualRow');
+            }
           }
+          if (!created || !isSelectionCurrent(creationGeneration)) return;
+          closePanel();
+          await selectDisplay(created, true, creationGeneration);
         };
         nodes.push(add);
       }
@@ -334,18 +363,19 @@ export function installPanels({
         if (!isSelectionCurrent(generation) || prevDisplay?.id !== updated.id) return;
         const resized = geometryChanged(prevDisplay, updated);
         const currentHost = getHost();
+        let nextHost = currentHost;
         if (currentHost?.displays) {
-          setHost({
+          nextHost = {
             ...currentHost,
-            displays: currentHost.displays.map((d) => (d.id === updated.id ? updated : d)),
-          });
+            displays: currentHost.displays.map((d) => (d.id === updated.id ? { ...d, ...updated } : d)),
+          };
+          setHost(nextHost);
         }
-        setDisplay(updated);
+        setDisplay({ ...prevDisplay, ...updated });
         refreshBadges();
         if (!touchViewer && getPrefs() && (applied || resized)) zoom.setViewMode(getPrefs().view);
-        if (listBox.isConnected) {
-          const activeMeta = listBox.querySelector('.displayRow.active .rowMeta');
-          if (activeMeta) activeMeta.textContent = formatDisplayMeta(updated);
+        if (listBox.isConnected && nextHost) {
+          renderDisplayList(nextHost);
         } else if (applied) {
           syncOpenDisplayPanel?.(updated);
         }
@@ -398,7 +428,7 @@ export function installPanels({
     const listSignature = (h) =>
       JSON.stringify([
         h.virtualDisplays !== false,
-        (h.displays || []).map((d) => [d.id, d.name, d.width, d.height, d.pixelWidth, d.pixelHeight, Boolean(d.isVirtual), Boolean(d.canRestore)]),
+        (h.displays || []).map((d) => [d.id, d.name, d.width, d.height, d.pixelWidth, d.pixelHeight, Boolean(d.isVirtual), Boolean(d.canRestore), d.desktopBounds || null]),
       ]);
     const initialSignature = listSignature(hostSnapshot);
 

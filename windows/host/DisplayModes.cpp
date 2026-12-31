@@ -80,6 +80,11 @@ void writeRow(MutJsonVal out, const Display& d) {
        .set("canRestore", saved)
        .set("gpu", d.gpu)
        .set("hdr", d.hdr);
+    auto bounds = out.addObj("desktopBounds");
+    bounds.set("x", static_cast<int>(d.bounds.left))
+          .set("y", static_cast<int>(d.bounds.top))
+          .set("width", static_cast<int>(w))
+          .set("height", static_cast<int>(h));
 }
 bool writeChoices(MutJsonVal outArr, const Display& d, std::string* err) {
     DEVMODEW active{};

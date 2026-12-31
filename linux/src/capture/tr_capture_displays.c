@@ -81,6 +81,7 @@ static int list_displays_hypr(tr_display_t *out, int max_out) {
             if (disp.primary) {
                 any_primary = true;
             }
+            disp.has_bounds = true;
             out[count++] = disp;
         }
     }
@@ -358,6 +359,7 @@ static int list_displays_wayland(tr_display_t *out, int max_out) {
         disp.scale = scale;
         disp.primary = (count == 0);
         disp.headless = is_headless_display_id(disp.id);
+        disp.has_bounds = e->has_logical_pos;
         out[count++] = disp;
     }
 

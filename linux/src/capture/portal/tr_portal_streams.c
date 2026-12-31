@@ -125,8 +125,11 @@ int tr_portal_physical_displays(tr_display_t *out, int capacity) {
         pthread_mutex_lock(&physical->mu);
         count = 0;
         for (size_t i = 0; i < physical->stream_count && count < capacity; ++i) {
-            if (!physical->streams[i].unavailable)
-                out[count++] = physical->streams[i].display;
+            if (!physical->streams[i].unavailable) {
+                tr_display_t display = physical->streams[i].display;
+                display.has_bounds = physical->streams[i].has_pos;
+                out[count++] = display;
+            }
         }
         pthread_mutex_unlock(&physical->mu);
     }

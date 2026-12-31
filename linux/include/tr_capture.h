@@ -20,6 +20,7 @@ typedef struct {
     float scale;
     bool primary;
     bool headless;
+    bool has_bounds;
 } tr_display_t;
 
 #define TR_FRAME_MAX_PLANES 4
