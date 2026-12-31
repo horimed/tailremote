@@ -10,9 +10,12 @@ export function mouseGain(frameWidth, speedPxPerMs) {
 }
 
 const DESKTOP_TOUCH_TAP_SLOP = 9;
-const DESKTOP_TOUCH_PRESS_DELAY_MS = 24;
 const DESKTOP_TOUCH_DOUBLE_TAP_MS = 450;
 const DESKTOP_TOUCH_DOUBLE_TAP_RADIUS = 24;
+const PINCH_MIN_SPREAD_PX = 24;
+const PINCH_DOMINANCE = 1.5;
+const SCROLL_PARALLEL_MIN_PX = 4;
+const SCROLL_PARALLEL_COSINE = 0.35;
 
 export function desktopTouchTapTarget(previous, x, y, now, fallback) {
   const chained = Boolean(
@@ -23,6 +26,35 @@ export function desktopTouchTapTarget(previous, x, y, now, fallback) {
   return chained
     ? { at: now, target: previous.target, x: previous.x, y: previous.y }
     : { at: now, target: fallback, x, y };
+}
+
+export function classifyPairGesture(startPoints, startCenter, touches, center, distance, startSpan) {
+  if (!startPoints || startPoints.length < 2 || touches.length < 2) return null;
+  const first = {
+    x: touches[0].clientX - startPoints[0].x,
+    y: touches[0].clientY - startPoints[0].y,
+  };
+  const second = {
+    x: touches[1].clientX - startPoints[1].x,
+    y: touches[1].clientY - startPoints[1].y,
+  };
+  const firstLength = Math.hypot(first.x, first.y);
+  const secondLength = Math.hypot(second.x, second.y);
+  const cosine =
+    firstLength > 0 && secondLength > 0
+      ? (first.x * second.x + first.y * second.y) / (firstLength * secondLength)
+      : 0;
+  const totalTravel = Math.hypot(center.x - startCenter.x, center.y - startCenter.y);
+  const totalSpread = Math.abs(distance - startSpan);
+  const parallelScroll =
+    totalTravel >= 8 &&
+    firstLength >= SCROLL_PARALLEL_MIN_PX &&
+    secondLength >= SCROLL_PARALLEL_MIN_PX &&
+    cosine >= SCROLL_PARALLEL_COSINE;
+  if (parallelScroll) return 'scroll';
+  if (totalSpread >= PINCH_MIN_SPREAD_PX && totalSpread >= totalTravel * PINCH_DOMINANCE) return 'pinch';
+  if (totalTravel >= 12) return 'scroll';
+  return null;
 }
 
 export function installTouchInput({
@@ -372,6 +404,46 @@ export function installTouchInput({
     pointer('up', 0, mods);
   }
 
+  function beginRemoteMagnify(g, distance) {
+    g.remoteMagnify = true;
+    g.magnifySpan = distance;
+    send({
+      type: 'magnify',
+      phase: 'begin',
+      x: state.pos.x,
+      y: state.pos.y,
+      amount: 0,
+    });
+  }
+
+  function changeRemoteMagnify(g, distance) {
+    if (!g.remoteMagnify) return;
+    const previous = g.magnifySpan > 0 ? g.magnifySpan : distance;
+    const amount = previous > 0 ? distance / previous - 1 : 0;
+    g.magnifySpan = distance;
+    if (!amount || !Number.isFinite(amount)) return;
+    send({
+      type: 'magnify',
+      phase: 'change',
+      x: state.pos.x,
+      y: state.pos.y,
+      amount,
+    });
+  }
+
+  function endRemoteMagnify(g) {
+    if (!g?.remoteMagnify) return;
+    g.remoteMagnify = false;
+    g.magnifySpan = 0;
+    send({
+      type: 'magnify',
+      phase: 'end',
+      x: state.pos.x,
+      y: state.pos.y,
+      amount: 0,
+    });
+  }
+
   function flushPendingTap() {
     const tap = pendingTap;
     clearPendingTap();
@@ -605,6 +677,7 @@ export function installTouchInput({
       stopPanInertia();
       zoom.stopSettle?.();
       const previous = gesture;
+      endRemoteMagnify(previous);
       endDrag();
       const touches = event.targetTouches;
       const count = touches.length;
@@ -641,8 +714,10 @@ export function installTouchInput({
         holdArmed: false,
         desktopPending: false,
         desktopPressed: false,
-        desktopMoved: false,
         desktopTapState: null,
+        remoteMagnify: false,
+        magnifySpan: 0,
+        pairStartPoints: null,
         holdReady: false,
         caughtInertia,
         zoomArm,
@@ -659,6 +734,10 @@ export function installTouchInput({
       } else if (count === 2) {
         gesture.kind = 'pair';
         gesture.startSpan = span(touches);
+        gesture.pairStartPoints = [
+          { x: touches[0].clientX, y: touches[0].clientY },
+          { x: touches[1].clientX, y: touches[1].clientY },
+        ];
         gesture.moved = Boolean(previous && (
           previous.count > 1 || previous.holdReady || previous.drag || previous.swiped ||
           (previous.moved && now - previous.startedAt >= 200)
@@ -693,17 +772,7 @@ export function installTouchInput({
           }
           renderCursor();
           if (!zoom.isZoomed && zoom.keyboardInset <= 0) pointer('move', 0, modifiers());
-          if (desktopMouseTouch) {
-            holdTimer = setTimeout(() => {
-              if (!gesture || !gesture.desktopPending || !gesture.direct || state.buttons) return;
-              const g = gesture;
-              g.desktopPending = false;
-              g.desktopPressed = true;
-              lastDesktopTouchTap = g.desktopMoved ? null : g.desktopTapState;
-              if (g.desktopMoved) g.desktopTapState = null;
-              pointer('down', 0, modifiers());
-            }, DESKTOP_TOUCH_PRESS_DELAY_MS);
-          } else {
+          if (!desktopMouseTouch) {
             holdTimer = setTimeout(() => {
               if (!gesture || !gesture.direct || gesture.moved || state.buttons) return;
               gesture.holdArmed = true;
@@ -747,6 +816,7 @@ export function installTouchInput({
       const g = gesture;
       const touches = event.targetTouches;
       if (touches.length !== g.count) {
+        if (g.remoteMagnify && touches.length < 2) endRemoteMagnify(g);
         stopEdgeAutoPan();
         return;
       }
@@ -757,20 +827,33 @@ export function installTouchInput({
       if (g.count === 2) {
         const distance = span(touches);
         if (g.kind === 'pair') {
-          const totalSpread = Math.abs(distance - g.startSpan);
-          const totalTravel = Math.hypot(p.x - g.start.x, p.y - g.start.y);
-          if (Math.max(totalSpread, totalTravel) < PAIR_TAP_RADIUS) return;
-          // Lock once using cumulative motion: spread zooms, parallel motion scrolls.
-          g.kind = totalSpread >= totalTravel * 0.7 && totalSpread >= 10 ? 'pinch' : 'scroll';
-          if (g.kind === 'pinch') {
-            g.pinchStartScale = zoom.scale;
-            g.pinchStartSpan = distance;
+          const intent = classifyPairGesture(
+            g.pairStartPoints,
+            g.start,
+            touches,
+            p,
+            distance,
+            g.startSpan,
+          );
+          if (!intent) return;
+          g.kind = intent;
+          if (intent === 'pinch') {
+            if (windowsTouchViewer) {
+              beginRemoteMagnify(g, distance);
+            } else {
+              g.pinchStartScale = zoom.scale;
+              g.pinchStartSpan = distance;
+            }
           }
         }
         if (g.kind === 'pinch') {
-          if (g.pinchStartSpan > 0) zoom.zoomAt((g.pinchStartScale * distance) / g.pinchStartSpan, g.last, p, true);
-          if (!g.direct) {
-            clampCursorToViewport();
+          if (g.remoteMagnify) {
+            changeRemoteMagnify(g, distance);
+          } else {
+            if (g.pinchStartSpan > 0) zoom.zoomAt((g.pinchStartScale * distance) / g.pinchStartSpan, g.last, p, true);
+            if (!g.direct) {
+              clampCursorToViewport();
+            }
           }
         } else {
           send({ type: 'wheel', ...state.pos, dx: -dx, dy: -dy, modifiers: modifiers() });
@@ -833,9 +916,16 @@ export function installTouchInput({
           ? DESKTOP_TOUCH_TAP_SLOP
           : TAP_SLOP_PX;
         if (!g.moved && !g.drag && travel < tapSlop) return;
-        if (g.desktopPending) g.desktopMoved = true;
-        else lastDesktopTouchTap = null;
-        if (!g.desktopPending) clearTimeout(holdTimer);
+        if (g.desktopPending) {
+          g.desktopPending = false;
+          g.desktopPressed = true;
+          lastDesktopTouchTap = null;
+          state.pos = g.desktopTapState.target;
+          pointer('down', 0, modifiers());
+        } else {
+          lastDesktopTouchTap = null;
+        }
+        if (!g.desktopPressed) clearTimeout(holdTimer);
         // At 1x a single direct finger tracks the pointer absolutely instead of panning.
         const directTrack = g.direct && g.count === 1 && !g.drag && !zoom.isZoomed && zoom.keyboardInset <= 0;
         if (g.kind === 'pan' || (g.direct && !g.drag && !directTrack)) {
@@ -867,6 +957,7 @@ export function installTouchInput({
       stopEdgeAutoPan();
       clearTimeout(holdTimer);
       if (event.targetTouches.length) {
+        if (gesture.remoteMagnify && event.targetTouches.length < 2) endRemoteMagnify(gesture);
         if (gesture.desktopPressed) {
           gesture.desktopPressed = false;
           pointer('up', 0, modifiers());
@@ -881,12 +972,8 @@ export function installTouchInput({
       } else if (gesture.desktopPending) {
         gesture.desktopPending = false;
         if (!gesture.caughtInertia && gesture.target) {
-          if (gesture.desktopMoved) {
-            lastDesktopTouchTap = null;
-          } else {
-            lastDesktopTouchTap = gesture.desktopTapState;
-            state.pos = lastDesktopTouchTap.target;
-          }
+          lastDesktopTouchTap = gesture.desktopTapState;
+          state.pos = lastDesktopTouchTap.target;
           pulseCursorClick();
           pointer('move', 0, modifiers());
           pointer('down', 0, modifiers());
@@ -902,7 +989,8 @@ export function installTouchInput({
       } else if (gesture.kind === 'oneHandZoom') {
         zoom.settle?.();
       } else if (gesture.kind === 'pinch' || gesture.kind === 'pan') {
-        zoom.settle?.();
+        if (gesture.remoteMagnify) endRemoteMagnify(gesture);
+        else zoom.settle?.();
         if (!gesture.direct) {
           clampCursorToViewport();
           pointer('move', 0, modifiers());
@@ -992,6 +1080,7 @@ export function installTouchInput({
 
   stage.addEventListener('touchcancel', () => {
     clearPendingTap();
+    endRemoteMagnify(gesture);
     suppressedTap = null;
     if (!state.buttons) touchCursor?.classList.remove('pressed');
     lastDesktopTouchTap = null;
@@ -1032,6 +1121,7 @@ export function installTouchInput({
     flushPendingTap,
     cancelGesture() {
       clearPendingTap();
+      endRemoteMagnify(gesture);
       suppressedTap = null;
       lastDesktopTouchTap = null;
       if (!state.buttons) touchCursor?.classList.remove('pressed');
