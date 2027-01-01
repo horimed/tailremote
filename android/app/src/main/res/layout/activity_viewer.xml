@@ -1,0 +1,115 @@
+<?xml version="1.0" encoding="utf-8"?>
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools"
+    android:id="@+id/viewerRoot"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:keepScreenOn="true">
+
+    <WebView
+        android:id="@+id/webView"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:background="#000000"
+        android:visibility="gone" />
+
+    <FrameLayout
+        android:id="@+id/loginOverlay"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:background="@drawable/login_background"
+        android:clickable="true"
+        android:focusable="true"
+        android:focusableInTouchMode="true">
+
+        <ImageView
+            android:id="@+id/logoView"
+            android:layout_width="360dp"
+            android:layout_height="52dp"
+            android:layout_gravity="top|center_horizontal"
+            android:layout_marginTop="80dp"
+            android:contentDescription="@string/login_logo_description"
+            android:scaleType="fitCenter"
+            android:src="@drawable/logo_large" />
+
+        <FrameLayout
+            android:id="@+id/inputPanel"
+            android:layout_width="340dp"
+            android:layout_height="56dp"
+            android:layout_gravity="top|center_horizontal"
+            android:layout_marginTop="200dp"
+            android:background="@drawable/login_input_bg"
+            android:clickable="true"
+            android:focusable="true">
+
+            <EditText
+                android:id="@+id/hostInput"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent"
+                android:background="@null"
+                android:gravity="center"
+                android:hint="@string/login_host_hint"
+                android:imeOptions="actionDone"
+                android:importantForAutofill="no"
+                android:inputType="textUri"
+                android:maxLines="1"
+                android:paddingStart="18dp"
+                android:paddingEnd="58dp"
+                android:singleLine="true"
+                android:textColor="@color/login_text"
+                android:textColorHint="@color/login_hint"
+                android:textSize="16sp"
+                tools:targetApi="o" />
+
+            <ImageButton
+                android:id="@+id/connectButton"
+                android:layout_width="42dp"
+                android:layout_height="42dp"
+                android:layout_gravity="end|center_vertical"
+                android:layout_marginEnd="7dp"
+                android:background="?android:attr/selectableItemBackgroundBorderless"
+                android:contentDescription="@string/login_connect"
+                android:scaleType="fitCenter"
+                android:src="@drawable/enter" />
+        </FrameLayout>
+
+        <TextView
+            android:id="@+id/statusLabel"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_gravity="top|center_horizontal"
+            android:layout_marginTop="268dp"
+            android:gravity="center"
+            android:maxLines="3"
+            android:minHeight="40dp"
+            android:paddingStart="24dp"
+            android:paddingEnd="24dp"
+            android:textColor="@color/status_text"
+            android:textIsSelectable="false"
+            android:textSize="13sp" />
+
+        <TextView
+            android:id="@+id/poweredLabel"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_gravity="bottom|center_horizontal"
+            android:layout_marginBottom="20dp"
+            android:gravity="center"
+            android:text="@string/login_powered_by"
+            android:textColor="@color/footer_text"
+            android:textSize="12sp" />
+
+        <ImageButton
+            android:id="@+id/quitButton"
+            android:layout_width="52dp"
+            android:layout_height="52dp"
+            android:layout_gravity="top|end"
+            android:layout_marginTop="16dp"
+            android:layout_marginEnd="20dp"
+            android:background="@null"
+            android:contentDescription="@string/login_quit"
+            android:scaleType="fitCenter"
+            android:src="@drawable/quit" />
+    </FrameLayout>
+
+</FrameLayout>

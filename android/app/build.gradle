@@ -1,0 +1,65 @@
+plugins {
+    id 'com.android.application'
+}
+
+android {
+    namespace 'com.tailremote.viewer'
+    compileSdk 35
+
+    defaultConfig {
+        applicationId 'com.tailremote.viewer'
+        minSdk 24
+        targetSdk 34
+        versionCode 1
+        versionName '1.0.0'
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled false
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+
+    sourceSets {
+        main {
+            // Package the repository's web viewer directly as Android assets.
+            // Serve from the loopback proxy at the same root paths the host uses.
+            assets.srcDirs = [rootProject.file('../web')]
+        }
+    }
+
+    lint {
+        abortOnError true
+        checkReleaseBuilds false
+    }
+}
+
+tasks.withType(JavaCompile).configureEach {
+    options.encoding = 'UTF-8'
+}
+
+tasks.register('verifyWebAssets') {
+    doLast {
+        def webDir = rootProject.file('../web')
+        ['index.html', 'app.js', 'style.css', 'api.js', 'session.js'].each { name ->
+            if (!new File(webDir, name).isFile()) {
+                throw new GradleException("Missing web viewer asset: ${new File(webDir, name)}")
+            }
+        }
+    }
+}
+
+tasks.named('preBuild') {
+    dependsOn 'verifyWebAssets'
+}
+
+// No third-party libraries: the wrapper uses framework Views/WebView and
+// pure Java networking so the APK has no transitive dependency footprint.
+dependencies {
+}

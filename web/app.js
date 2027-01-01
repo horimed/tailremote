@@ -748,9 +748,10 @@ function startViewer() {
     }
     session.setSuppressAutoReconnect(true);
     session.stopSession();
-    if (window.__TAILREMOTE_WINDOWS_VIEWER__ === true) {
-      // The Windows wrapper owns both the login window and the browser app.
-      // Ask its loopback proxy to close the browser and reveal the logo page.
+    if (window.__TAILREMOTE_WINDOWS_VIEWER__ === true || window.__TAILREMOTE_ANDROID_VIEWER__ === true) {
+      // The Windows and Android wrappers own both the login screen and the
+      // web viewer. Ask the loopback proxy to close the viewer and reveal the
+      // login page with its fixed logo/input layout.
       const closeWebViewer = () => {
         try { window.close(); } catch {}
       };

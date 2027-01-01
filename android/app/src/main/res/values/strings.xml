@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">TailRemote 查看器</string>
+    <string name="login_host_hint">输入受控端 IP</string>
+    <string name="login_connect">连接</string>
+    <string name="login_quit">退出</string>
+    <string name="login_logo_description">HORIMED</string>
+    <string name="login_powered_by">Powered by TailRemote v2.5.1 · Customized for HORIMED</string>
+
+    <string name="status_starting_service">正在启动本地服务…</string>
+    <string name="status_opening_remote">正在打开远程桌面…</string>
+    <string name="status_waiting_remote">正在等待远程桌面连接…</string>
+    <string name="status_connecting">正在连接 %1$s… %2$d 秒</string>
+    <string name="status_auth_rejected">连接码与受控端不一致，请检查 viewer 与受控端的固定连接码</string>
+    <string name="status_connected">连接成功，正在进入远程桌面…</string>
+    <string name="status_timeout">连接失败：30 秒内未建立远程桌面连接，请检查 IP、Direct 服务及网络</string>
+    <string name="status_connect_failed">连接失败：%1$s</string>
+
+    <string name="file_chooser_title">选择文件</string>
+    <string name="upload_starting">正在上传 %1$d 个文件…</string>
+    <string name="upload_progress">正在上传：%1$s</string>
+    <string name="upload_success">已上传 %1$d 个文件到受控端 Downloads</string>
+    <string name="upload_failed">上传失败：%1$s</string>
+    <string name="upload_unavailable">当前会话不可上传文件</string>
+    <string name="upload_picker_unavailable">无法打开文件选择器</string>
+    <string name="download_starting">开始下载…</string>
+    <string name="download_saved">已保存到 %1$s</string>
+    <string name="download_failed">下载失败：%1$s</string>
+    <string name="download_unavailable">当前会话不可下载文件</string>
+</resources>
