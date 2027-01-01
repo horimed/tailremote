@@ -11,6 +11,8 @@ import android.content.pm.ActivityInfo;
 import android.content.pm.ApplicationInfo;
 import android.database.Cursor;
 import android.graphics.Color;
+import android.graphics.drawable.Drawable;
+import android.graphics.drawable.InsetDrawable;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -20,6 +22,7 @@ import android.os.Looper;
 import android.os.SystemClock;
 import android.provider.MediaStore;
 import android.provider.OpenableColumns;
+import android.util.TypedValue;
 import android.view.DisplayCutout;
 import android.view.Gravity;
 import android.view.KeyEvent;
@@ -95,7 +98,8 @@ public class MainActivity extends Activity {
     }
 
     private FrameLayout root;
-    private WebView webView;
+    private ImageView loginBackgroundView;
+    private ScrollLockedWebView webView;
     private FrameLayout loginOverlay;
     private ImageView logoView;
     private FrameLayout inputPanel;
@@ -120,6 +124,8 @@ public class MainActivity extends Activity {
     private int insetTop;
     private int insetRight;
     private int insetBottom;
+    private int imeInsetBottom;
+    private int loginVisualInputHeight = -1;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -129,6 +135,9 @@ public class MainActivity extends Activity {
         // so the window manager chooses landscape before the first frame.
         setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            getWindow().setDecorFitsSystemWindows(false);
+        }
         mainHandler = new Handler(Looper.getMainLooper());
         prefs = getSharedPreferences(ViewerConfig.PREF_FILE, MODE_PRIVATE);
 
@@ -196,6 +205,7 @@ public class MainActivity extends Activity {
 
     private void bindViews() {
         root = findViewById(R.id.viewerRoot);
+        loginBackgroundView = findViewById(R.id.loginBackgroundView);
         webView = findViewById(R.id.webView);
         loginOverlay = findViewById(R.id.loginOverlay);
         logoView = findViewById(R.id.logoView);
@@ -217,52 +227,89 @@ public class MainActivity extends Activity {
                     WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
             getWindow().setAttributes(attrs);
         }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            // Draw edge-to-edge under status/navigation bars and display cutout;
+            // IME and cutout insets are handled explicitly below instead of
+            // letting the decor inset the whole root (which left a left/top
+            // black strip in landscape/fullscreen).
+            getWindow().setDecorFitsSystemWindows(false);
+        }
         root.setOnApplyWindowInsetsListener(this::handleWindowInsets);
     }
 
     /**
-     * Applies display-cutout/system-bar safe padding to both the login overlay
-     * and the WebView. Bottom IME resizing is delegated to adjustResize so the
-     * login layout can recompute its compact composition without overlap.
+     * Keeps the remote-display WebView full-bleed (zero margins and zero
+     * padding) so the immersive fullscreen viewer reaches the physical top and
+     * side edges. System-bar insets are intentionally NOT applied to the
+     * WebView: during immersive startup/transient swipes or on devices that
+     * report status-bar/cutout insets while the bars are hidden, adding that
+     * top inset left a permanent blank strip above the remote desktop. Only
+     * display-cutout safe insets pad the login overlay controls so the logo,
+     * host input and quit button stay clear of a notch; the login background
+     * still covers the full window. Bottom IME resizing is delegated to
+     * adjustResize so the login layout can recompute its compact composition.
      */
-    @SuppressWarnings("deprecation")
     private WindowInsets handleWindowInsets(View view, WindowInsets insets) {
-        int left = 0;
-        int top = 0;
-        int right = 0;
-        int bottom = 0;
+        int cutLeft = 0;
+        int cutTop = 0;
+        int cutRight = 0;
+        int cutBottom = 0;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            DisplayCutout cutout = insets.getDisplayCutout();
+            if (cutout != null) {
+                cutLeft = cutout.getSafeInsetLeft();
+                cutTop = cutout.getSafeInsetTop();
+                cutRight = cutout.getSafeInsetRight();
+                cutBottom = cutout.getSafeInsetBottom();
+            }
+        }
+        int imeBottom = 0;
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            android.graphics.Insets safe = insets.getInsets(
-                    WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
-            left = safe.left;
-            top = safe.top;
-            right = safe.right;
-            bottom = safe.bottom;
-        } else {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                DisplayCutout cutout = insets.getDisplayCutout();
-                if (cutout != null) {
-                    left = cutout.getSafeInsetLeft();
-                    top = cutout.getSafeInsetTop();
-                    right = cutout.getSafeInsetRight();
-                    bottom = cutout.getSafeInsetBottom();
+            // decorFitsSystemWindows=false: the window no longer resizes for
+            // the IME, so reserve the IME inset manually for the web viewer and
+            // login controls while keeping top/left/right full-bleed.
+            android.graphics.Insets ime = insets.getInsets(WindowInsets.Type.ime());
+            imeBottom = ime.bottom;
+        }
+        if (webView != null) {
+            // Full-bleed remote content: no system-bar/status-bar/cutout
+            // margins on the top/left/right. Only an active IME may reserve
+            // space at the bottom so keyboard-focused web controls stay
+            // visible above the soft keyboard.
+            ViewGroup.LayoutParams params = webView.getLayoutParams();
+            if (params instanceof FrameLayout.LayoutParams) {
+                FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) params;
+                if (lp.leftMargin != 0 || lp.topMargin != 0
+                        || lp.rightMargin != 0 || lp.bottomMargin != imeBottom) {
+                    lp.setMargins(0, 0, 0, imeBottom);
+                    webView.setLayoutParams(lp);
                 }
             }
-            left = Math.max(left, insets.getSystemWindowInsetLeft());
-            top = Math.max(top, insets.getSystemWindowInsetTop());
-            right = Math.max(right, insets.getSystemWindowInsetRight());
-            // Do not add systemWindowInsetBottom here: adjustResize already
-            // shrinks the content above the soft keyboard, and the nav bar is
-            // hidden in immersive mode.
+            if (webView.getPaddingLeft() != 0 || webView.getPaddingTop() != 0
+                    || webView.getPaddingRight() != 0 || webView.getPaddingBottom() != 0) {
+                webView.setPadding(0, 0, 0, 0);
+            }
         }
-        if (left != insetLeft || top != insetTop || right != insetRight || bottom != insetBottom) {
-            insetLeft = left;
-            insetTop = top;
-            insetRight = right;
-            insetBottom = bottom;
-            loginOverlay.setPadding(left, top, right, bottom);
-            if (webView != null) webView.setPadding(left, top, right, bottom);
+        int controlBottom = Math.max(cutBottom, imeBottom);
+        if (loginOverlay != null) {
+            // Only controls avoid cutout/IME; the full-bleed background image
+            // behind the overlay always covers the whole physical window.
+            loginOverlay.setPadding(cutLeft, cutTop, cutRight, controlBottom);
+        }
+        if (cutLeft != insetLeft || cutTop != insetTop
+                || cutRight != insetRight || cutBottom != insetBottom
+                || imeBottom != imeInsetBottom) {
+            insetLeft = cutLeft;
+            insetTop = cutTop;
+            insetRight = cutRight;
+            insetBottom = cutBottom;
+            imeInsetBottom = imeBottom;
             layoutLoginPage();
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            // Insets are fully handled above; do not let children apply a
+            // second layer of system-bar/cutout/IME padding.
+            return WindowInsets.CONSUMED;
         }
         return insets;
     }
@@ -283,14 +330,24 @@ public class MainActivity extends Activity {
         settings.setBuiltInZoomControls(false);
         settings.setDisplayZoomControls(false);
         settings.setSupportZoom(false);
+        // Keep web CSS layout at 1:1 text zoom so system font scaling cannot
+        // expand fixed-position panels/pages and introduce extra scrollable
+        // overflow in the remote viewer; accessibility magnification remains
+        // available through system display magnification.
+        settings.setTextZoom(100);
         settings.setAllowFileAccess(false);
         settings.setAllowContentAccess(false);
         settings.setCacheMode(WebSettings.LOAD_NO_CACHE);
         settings.setMixedContentMode(WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE);
         webView.setBackgroundColor(Color.BLACK);
+        webView.setPadding(0, 0, 0, 0);
         webView.setOverScrollMode(View.OVER_SCROLL_NEVER);
         webView.setHorizontalScrollBarEnabled(false);
         webView.setVerticalScrollBarEnabled(false);
+        webView.setHorizontalFadingEdgeEnabled(false);
+        webView.setVerticalFadingEdgeEnabled(false);
+        webView.setNestedScrollingEnabled(false);
+        webView.setScrollContainer(false);
         webView.setFocusable(true);
         webView.setFocusableInTouchMode(true);
         webView.addJavascriptInterface(new AndroidBridge(), ViewerConfig.JS_BRIDGE_NAME);
@@ -500,9 +557,26 @@ public class MainActivity extends Activity {
             logoView.setLayoutParams(logoLp);
         }
 
-        int inputW = Math.min(dp(460, density),
-                Math.max(dp(compact ? 240 : 300, density), (int) (w * (compact ? 0.42f : 0.34f))));
-        int inputH = compact ? dp(46, density) : dp(56, density);
+        int inputW;
+        if (tiny) {
+            inputW = Math.min(dp(260, density),
+                    Math.max(dp(190, density), (int) (w * 0.30f)));
+        } else if (compact) {
+            inputW = Math.min(dp(300, density),
+                    Math.max(dp(210, density), (int) (w * 0.30f)));
+        } else {
+            inputW = Math.min(dp(340, density),
+                    Math.max(dp(220, density), (int) (w * 0.28f)));
+        }
+        // The interactive panel and ImageButton view stay 44dp in every mode
+        // so the enter button has a real 44x44dp target; compact/tiny shrink
+        // the visible rounded box via InsetDrawable and the button artwork via
+        // inner padding instead of shrinking the clickable views.
+        int inputH = dp(44, density);
+        int visualInputH = tiny ? dp(34, density) : compact ? dp(38, density) : dp(44, density);
+        // Artwork reduced another ~15% from 34/28/26dp to 29/24/22dp while
+        // the ImageButton view itself stays 44x44dp and the icon is centered.
+        int buttonIconSize = tiny ? dp(22, density) : compact ? dp(24, density) : dp(29, density);
         int inputTop;
         if (tiny) {
             inputTop = Math.max(0, (h - inputH) / 2);
@@ -511,8 +585,8 @@ public class MainActivity extends Activity {
         } else {
             inputTop = Math.max(logoBottom + dp(8, density), (int) (h * 0.73f) - inputH / 2);
         }
-        int statusReserve = compact ? dp(26, density) : dp(54, density);
-        int footerReserve = compact ? 0 : dp(44, density);
+        int statusReserve = compact ? dp(24, density) : dp(48, density);
+        int footerReserve = compact ? 0 : dp(40, density);
         if (!tiny) {
             int maxTop = h - inputH - dp(4, density) - statusReserve - footerReserve;
             if (inputTop > maxTop) {
@@ -527,14 +601,41 @@ public class MainActivity extends Activity {
         inputLp.topMargin = inputTop;
         inputPanel.setLayoutParams(inputLp);
 
+        if (visualInputH != loginVisualInputHeight) {
+            loginVisualInputHeight = visualInputH;
+            Drawable inputBg = getDrawable(R.drawable.login_input_bg);
+            if (inputBg != null) {
+                int verticalInset = Math.max(0, (inputH - visualInputH) / 2);
+                inputPanel.setBackground(verticalInset > 0
+                        ? new InsetDrawable(inputBg, 0, verticalInset, 0, verticalInset)
+                        : inputBg);
+            }
+        }
+
+        hostInput.setTextSize(TypedValue.COMPLEX_UNIT_SP, tiny ? 12f : compact ? 13f : 14f);
+        hostInput.setPaddingRelative(
+                dp(tiny ? 10 : compact ? 12 : 14, density),
+                0,
+                inputH + dp(tiny ? 4 : 6, density),
+                0);
+        FrameLayout.LayoutParams connectLp = (FrameLayout.LayoutParams) connectButton.getLayoutParams();
+        connectLp.gravity = Gravity.END | Gravity.CENTER_VERTICAL;
+        connectLp.width = inputH;
+        connectLp.height = inputH;
+        connectLp.setMarginEnd(0);
+        connectButton.setLayoutParams(connectLp);
+        int buttonPad = Math.max(0, (inputH - buttonIconSize) / 2);
+        connectButton.setPadding(buttonPad, buttonPad, buttonPad, buttonPad);
+
         statusLabel.setVisibility(tiny ? View.GONE : View.VISIBLE);
         if (!tiny) {
             statusLabel.setMaxLines(compact ? 2 : 3);
-            statusLabel.setMinHeight(compact ? 0 : dp(40, density));
+            statusLabel.setMinHeight(compact ? 0 : dp(32, density));
+            statusLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, compact ? 12f : 13f);
             FrameLayout.LayoutParams statusLp = (FrameLayout.LayoutParams) statusLabel.getLayoutParams();
             statusLp.gravity = Gravity.TOP | Gravity.CENTER_HORIZONTAL;
             statusLp.width = w;
-            statusLp.topMargin = inputTop + inputH + dp(compact ? 4 : 12, density);
+            statusLp.topMargin = inputTop + inputH + dp(compact ? 3 : 9, density);
             statusLabel.setLayoutParams(statusLp);
         }
 
@@ -554,11 +655,14 @@ public class MainActivity extends Activity {
         return Math.round(value * density);
     }
 
+
+
     @SuppressWarnings("deprecation")
     private void applyImmersiveMode() {
         Window window = getWindow();
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            window.setDecorFitsSystemWindows(false);
             WindowInsetsController controller = window.getInsetsController();
             if (controller != null) {
                 controller.hide(WindowInsets.Type.statusBars() | WindowInsets.Type.navigationBars());
@@ -843,6 +947,12 @@ public class MainActivity extends Activity {
         }
     }
 
+    private void setLoginVisible(boolean visible) {
+        int visibility = visible ? View.VISIBLE : View.GONE;
+        if (loginOverlay != null) loginOverlay.setVisibility(visibility);
+        if (loginBackgroundView != null) loginBackgroundView.setVisibility(visibility);
+    }
+
     /** First-frame callback is the only path that hides the login screen. */
     private void handleFirstFrame(int generation) {
         if (destroyed || generation != connectGeneration || state != State.CONNECTING) return;
@@ -850,7 +960,7 @@ public class MainActivity extends Activity {
         setStatus(getString(R.string.status_connected), TONE_SUCCESS);
         ViewerLog.write(this, "Connect: first remote frame received; entering remote desktop");
         hideKeyboard();
-        loginOverlay.setVisibility(View.GONE);
+        setLoginVisible(false);
         webView.setVisibility(View.VISIBLE);
         webView.requestFocus();
         applyImmersiveMode();
@@ -863,7 +973,7 @@ public class MainActivity extends Activity {
         cancelFileChooserCallback();
         resetWebView();
         stopProxyInternal();
-        loginOverlay.setVisibility(View.VISIBLE);
+        setLoginVisible(true);
         webView.setVisibility(View.GONE);
         setStatus(message, tone);
         loginOverlay.requestFocus();
@@ -878,7 +988,7 @@ public class MainActivity extends Activity {
         cancelFileChooserCallback();
         resetWebView();
         stopProxyInternal();
-        loginOverlay.setVisibility(View.VISIBLE);
+        setLoginVisible(true);
         webView.setVisibility(View.GONE);
         setStatus("", TONE_NORMAL);
         ViewerLog.write(this, "Connect cancelled");
@@ -896,7 +1006,7 @@ public class MainActivity extends Activity {
         // stopProxyInternal waits briefly for in-flight forwards (such as the
         // web viewer's DELETE /api/sessions/{id}) before closing sockets.
         stopProxyInternal();
-        loginOverlay.setVisibility(View.VISIBLE);
+        setLoginVisible(true);
         webView.setVisibility(View.GONE);
         setStatus("", TONE_NORMAL);
         updatePlaceholder();

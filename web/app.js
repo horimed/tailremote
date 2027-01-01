@@ -66,8 +66,13 @@ function startViewer() {
   const debugCodec = codecQuery === 'h264' ? 'H264' : codecQuery === 'h265' ? 'H265' : 'auto';
   document.body.classList.add('view-mode');
   const video = $('screen');
-  // Touch-capable devices stay in touch mode even when a mouse/trackpad is primary (e.g. Windows touch PCs).
+  // The Android wrapper marker is authoritative: it must activate touch mode
+  // and Android gesture semantics even if a WebView/device reports unusual
+  // pointer/touch capabilities. Other devices stay in touch mode when coarse
+  // pointer or touch points are present (e.g., Windows touch PCs).
+  const wrapperAndroid = window.__TAILREMOTE_ANDROID_VIEWER__ === true;
   const touchViewer =
+    wrapperAndroid ||
     matchMedia('(pointer: coarse)').matches ||
     matchMedia('(any-pointer: coarse)').matches ||
     navigator.maxTouchPoints > 0;
@@ -77,6 +82,10 @@ function startViewer() {
     touchViewer &&
     (window.__TAILREMOTE_WINDOWS_VIEWER__ === true ||
       /Windows/i.test(navigator.userAgentData?.platform || navigator.platform || navigator.userAgent || ''));
+  // Android wrapper: a quick single-finger drag must produce a real remote
+  // left-button drag (e.g. dragging a scrollbar thumb) while keeping mobile
+  // tap / double-tap / long-press right-click / two-finger gestures intact.
+  const androidTouchViewer = wrapperAndroid;
   const phoneViewer = touchViewer && Math.min(screen.width, screen.height) < 600;
   document.body.classList.toggle('touch-mode', touchViewer);
   $('viewer').hidden = false;
@@ -842,6 +851,7 @@ function startViewer() {
     zoom,
     touchViewer,
     windowsTouchViewer,
+    androidTouchViewer,
     stage,
     touchCursor: $('touchCursor'),
     softKeyboard: $('softKeyboard'),

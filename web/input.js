@@ -13,7 +13,7 @@ const clamp = (n) => Math.max(0, Math.min(1, n));
 const MULTI_CLICK_WINDOW_MS = 420;
 const MULTI_CLICK_SLOP_PX = 24;
 
-export function installInput({ stage, zoom, touchViewer, windowsTouchViewer = false, touchCursor, softKeyboard, send, cancelPending, mode, getHost, getSwapCtrlCmd, onBeforePaste, onRemoteClipboardAction, pasteTimeoutMs = 10000 }) {
+export function installInput({ stage, zoom, touchViewer, windowsTouchViewer = false, androidTouchViewer = false, touchCursor, softKeyboard, send, cancelPending, mode, getHost, getSwapCtrlCmd, onBeforePaste, onRemoteClipboardAction, pasteTimeoutMs = 10000 }) {
   const rawTransmit = send;
   let wireButtons = 0;
   let flushPendingTapRef = null;
@@ -639,6 +639,7 @@ export function installInput({ stage, zoom, touchViewer, windowsTouchViewer = fa
     zoom,
     touchViewer,
     windowsTouchViewer,
+    androidTouchViewer,
     touchCursor,
     softKeyboard,
     mode,

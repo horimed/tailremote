@@ -16,6 +16,72 @@ const PINCH_MIN_SPREAD_PX = 24;
 const PINCH_DOMINANCE = 1.5;
 const SCROLL_PARALLEL_MIN_PX = 4;
 const SCROLL_PARALLEL_COSINE = 0.35;
+// Android wrapper two-finger / anchored-finger wheel sensitivity.
+//
+// Touch wheel deltas are sent in CSS pixels; the Windows host converts them at
+// WHEEL_DELTA / 100 (= 1.2 units/px), so one wheel notch has historically
+// needed ~100 px of centre travel (and ~200 px when one finger stays anchored,
+// because the centre only moves half as far as the dragging finger).
+// On Android we combine a 2x multiplier with the dominant finger's delta:
+// - two fingers dragging together: ~2x faster than before;
+// - one anchored + one dragging finger: ~4x faster than before (2x from the
+//   dominant finger + 2x sensitivity), matching the requested 2-4x range
+//   without overshooting precision scrolling.
+export const ANDROID_WHEEL_SENSITIVITY = 2.0;
+// Android pair-gesture landing semantics:
+// - two fingers landing together (within this window, or in the same event)
+//   are a pinch-zoom gesture and never emit wheel events;
+// - one finger already held (after this window, or already moved/armed) and a
+//   second finger landing later is a sequential scroll: the later finger drives
+//   remote wheel scrolling and the held finger is ignored (so anchor jitter
+//   neither cancels the hold nor triggers accidental wheel motion).
+export const PAIR_PINCH_LANDING_WINDOW_MS = 180;
+export function classifyPairLandingMode({
+  firstActive = false,
+  firstMovedOrArmed = false,
+  elapsedMs = 0,
+} = {}) {
+  if (!firstActive) return 'pinch';
+  if (firstMovedOrArmed) return 'scroll';
+  return elapsedMs > PAIR_PINCH_LANDING_WINDOW_MS ? 'scroll' : 'pinch';
+}
+
+// Android pair motion classifier (used after both fingers are down). Landing
+// timing alone is unreliable on real WebViews (fast human sequential presses,
+// batched/coalesced touchstart events, main-thread stalls), so the final mode
+// is resolved from actual finger movement with hysteresis:
+// - anchored drag: one finger moves substantially while the other stays within
+//   jitter tolerance (<= max(4px, 35% of the dominant finger)) -> scroll;
+// - pinch: distance changes meaningfully while both fingers participate
+//   (>=10px spread and the lesser finger moved >=4px) -> pinch zoom;
+// - ambiguous parallel drag (both fingers move together, distance unchanged):
+//   use the landing-time hint only as a prior (simultaneous -> pinch/no wheel,
+//   sequential -> scroll), preserving "both fingers together = zoom" while
+//   still honouring held-first-finger scrolling.
+export const ANDROID_PAIR_ANCHOR_MIN_PX = 8;
+export const ANDROID_PAIR_ANCHOR_RATIO = 0.35;
+export const ANDROID_PAIR_ANCHOR_FLOOR_PX = 6;
+export const ANDROID_PAIR_ANCHOR_FAST_LOCK_PX = 20;
+export const ANDROID_PAIR_PINCH_MIN_SPREAD_PX = 10;
+export const ANDROID_PAIR_PINCH_MIN_MINOR_PX = 4;
+export const ANDROID_PAIR_PINCH_FAST_SPREAD_PX = 36;
+export const ANDROID_PAIR_PARALLEL_FALLBACK_PX = 8;
+export function classifyAndroidPairMotion({ fingerMoves = [], spread = 0 } = {}) {
+  if (!fingerMoves || fingerMoves.length < 2) return null;
+  const sorted = fingerMoves.slice().sort((a, b) => b.dist - a.dist);
+  const dominant = sorted[0].dist;
+  const minor = sorted[1].dist;
+  if (
+    dominant >= ANDROID_PAIR_ANCHOR_MIN_PX &&
+    minor <= Math.max(ANDROID_PAIR_ANCHOR_FLOOR_PX, dominant * ANDROID_PAIR_ANCHOR_RATIO)
+  ) {
+    return 'scroll';
+  }
+  if (spread >= ANDROID_PAIR_PINCH_MIN_SPREAD_PX && minor >= ANDROID_PAIR_PINCH_MIN_MINOR_PX) {
+    return 'pinch';
+  }
+  return null;
+}
 
 export function desktopTouchTapTarget(previous, x, y, now, fallback) {
   const chained = Boolean(
@@ -62,6 +128,7 @@ export function installTouchInput({
   zoom,
   touchViewer,
   windowsTouchViewer = false,
+  androidTouchViewer = false,
   touchCursor,
   softKeyboard,
   mode,
@@ -280,6 +347,110 @@ export function installTouchInput({
       y += t.clientY;
     }
     return { x: x / touches.length, y: y / touches.length };
+  }
+
+  // Cumulative offset of the later-landing (dragging) finger from the point
+  // where the sequential pair gesture began. The earlier anchor finger is not
+  // sampled, so slight anchor jitter cannot cancel the hold or emit wheel.
+  function scrollDragOffset(g, touches) {
+    const start = g.pairScrollStart;
+    if (!start) return { dx: 0, dy: 0 };
+    let drag = null;
+    if (start.id !== undefined) {
+      drag = Array.from(touches).find((t) => t.identifier === start.id) || null;
+    }
+    if (!drag) drag = touches[start.index] || null;
+    if (!drag) return { dx: 0, dy: 0 };
+    return { dx: drag.clientX - start.x, dy: drag.clientY - start.y };
+  }
+
+  function pairFingerMoves(g, touches) {
+    const starts = g.pairStartPoints || [];
+    const moves = [];
+    for (let i = 0; i < touches.length && i < 2; i++) {
+      const t = touches[i];
+      const start =
+        (t.identifier !== undefined && starts.find((p) => p.id === t.identifier)) ||
+        starts[i];
+      if (!start) continue;
+      const dx = t.clientX - start.x;
+      const dy = t.clientY - start.y;
+      moves.push({
+        index: i,
+        id: t.identifier,
+        start,
+        dx,
+        dy,
+        dist: Math.hypot(dx, dy),
+      });
+    }
+    return moves;
+  }
+
+  function dominantFingerMove(moves) {
+    let best = null;
+    for (const move of moves) {
+      if (!best || move.dist >= best.dist) best = move;
+    }
+    return best;
+  }
+
+  function lockAndroidPairScroll(g, dominant) {
+    const dragStart =
+      g.pairLaterStart ||
+      (dominant
+        ? { id: dominant.id, index: dominant.index, x: dominant.start.x, y: dominant.start.y }
+        : null);
+    if (!dragStart) return;
+    g.kind = 'scroll';
+    g.pairPinchLocked = false;
+    g.pairScrollStart = dragStart;
+    g.pairOffsetDx = 0;
+    g.pairOffsetDy = 0;
+    g.pairEmittedDx = 0;
+    g.pairEmittedDy = 0;
+    // Avoid stale velocity from the landing wait skewing fling inertia.
+    g.velTs = performance.now();
+    g.lastSpeed = 0;
+    g.vx = 0;
+    g.vy = 0;
+  }
+
+  function resolveAndroidPairMotion(g, touches, distance) {
+    const moves = pairFingerMoves(g, touches);
+    if (moves.length < 2) return;
+    const spread = Math.abs(distance - g.startSpan);
+    const motion = classifyAndroidPairMotion({ fingerMoves: moves, spread });
+    const dominant = dominantFingerMove(moves);
+    if (motion === 'scroll') {
+      g.pairScrollSamples = (g.pairScrollSamples || 0) + 1;
+      g.pairPinchSamples = 0;
+      if (g.pairScrollSamples >= 2 || (dominant && dominant.dist >= ANDROID_PAIR_ANCHOR_FAST_LOCK_PX)) {
+        lockAndroidPairScroll(g, dominant);
+      }
+      return;
+    }
+    if (motion === 'pinch') {
+      g.pairPinchSamples = (g.pairPinchSamples || 0) + 1;
+      g.pairScrollSamples = 0;
+      if (g.pairPinchSamples >= 2 || spread >= ANDROID_PAIR_PINCH_FAST_SPREAD_PX) {
+        g.pairPinchLocked = true;
+      }
+      return;
+    }
+    g.pairScrollSamples = 0;
+    g.pairPinchSamples = 0;
+    // Ambiguous parallel drag: honour the landing-time hint. A sequential
+    // landing (already-held first finger) becomes scroll; a simultaneous
+    // landing stays provisional pinch (no wheel, and no zoomAt unless the
+    // distance later changes clearly).
+    if (
+      g.pairLandingHint === 'scroll' &&
+      dominant &&
+      dominant.dist >= ANDROID_PAIR_PARALLEL_FALLBACK_PX
+    ) {
+      lockAndroidPairScroll(g, dominant);
+    }
   }
 
   function span(touches) {
@@ -728,6 +899,18 @@ export function installTouchInput({
         vy: 0,
         lastSpeed: 0,
         velTs: now,
+        pairOffsetDx: 0,
+        pairOffsetDy: 0,
+        pairEmittedDx: 0,
+        pairEmittedDy: 0,
+        touchId: count === 1 ? touches[0].identifier : undefined,
+        pairScrollStart: null,
+        pairMode: null,
+        pairLandingHint: null,
+        pairLaterStart: null,
+        pairPinchLocked: false,
+        pairScrollSamples: 0,
+        pairPinchSamples: 0,
       };
       if (count >= 3) {
         gesture.kind = 'pan';
@@ -735,8 +918,8 @@ export function installTouchInput({
         gesture.kind = 'pair';
         gesture.startSpan = span(touches);
         gesture.pairStartPoints = [
-          { x: touches[0].clientX, y: touches[0].clientY },
-          { x: touches[1].clientX, y: touches[1].clientY },
+          { id: touches[0].identifier, x: touches[0].clientX, y: touches[0].clientY },
+          { id: touches[1].identifier, x: touches[1].clientX, y: touches[1].clientY },
         ];
         gesture.moved = Boolean(previous && (
           previous.count > 1 || previous.holdReady || previous.drag || previous.swiped ||
@@ -747,6 +930,49 @@ export function installTouchInput({
         if (gesture.target) {
           state.pos = gesture.target;
           renderCursor();
+        }
+        if (androidTouchViewer) {
+          const firstActive = Boolean(previous && previous.count === 1);
+          const firstMovedOrArmed = Boolean(firstActive && (
+            previous.moved || previous.drag || previous.holdArmed || previous.holdReady ||
+            previous.swiped || previous.zoomArm
+          ));
+          const elapsedMs = firstActive ? now - previous.startedAt : 0;
+          const landingMode = classifyPairLandingMode({
+            firstActive,
+            firstMovedOrArmed,
+            elapsedMs,
+          });
+          gesture.pairLandingHint = landingMode;
+          gesture.pairMode = landingMode;
+          gesture.pairPinchLocked = false;
+          gesture.pairScrollSamples = 0;
+          gesture.pairPinchSamples = 0;
+          if (firstActive) {
+            let laterIdx = touches.length > 1 ? 1 : 0;
+            if (previous && previous.touchId !== undefined) {
+              const idx = Array.from(touches).findIndex(
+                (t) => t.identifier !== undefined && t.identifier !== previous.touchId,
+              );
+              if (idx >= 0) laterIdx = idx;
+            }
+            const laterTouch = touches[laterIdx];
+            if (laterTouch) {
+              gesture.pairLaterStart = {
+                id: laterTouch.identifier,
+                index: laterIdx,
+                x: laterTouch.clientX,
+                y: laterTouch.clientY,
+              };
+            }
+          }
+          // Start undecided/provisional pinch and resolve to scroll or pinch
+          // from real finger motion (see resolveAndroidPairMotion). This keeps
+          // quick/batched sequential hold+drag gestures from being stuck as
+          // pinch merely because their landing interval was under 180 ms.
+          gesture.kind = 'pinch';
+          gesture.pinchStartScale = zoom.scale;
+          gesture.pinchStartSpan = gesture.startSpan;
         }
       } else if (direct) {
         const target = pointAt(p.x, p.y);
@@ -824,8 +1050,19 @@ export function installTouchInput({
       const dx = p.x - g.last.x,
         dy = p.y - g.last.y;
       const travel = Math.hypot(dx, dy);
+      const totalDx = p.x - g.start.x;
+      const totalDy = p.y - g.start.y;
+      const totalTravel = Math.hypot(totalDx, totalDy);
       if (g.count === 2) {
         const distance = span(touches);
+        if (androidTouchViewer && g.kind === 'pinch' && !g.pairPinchLocked) {
+          resolveAndroidPairMotion(g, touches, distance);
+        }
+        if (androidTouchViewer && g.kind !== 'pinch') {
+          const offset = scrollDragOffset(g, touches);
+          g.pairOffsetDx = offset.dx;
+          g.pairOffsetDy = offset.dy;
+        }
         if (g.kind === 'pair') {
           const intent = classifyPairGesture(
             g.pairStartPoints,
@@ -838,6 +1075,10 @@ export function installTouchInput({
           if (!intent) return;
           g.kind = intent;
           if (intent === 'pinch') {
+            g.pairOffsetDx = 0;
+            g.pairOffsetDy = 0;
+            g.pairEmittedDx = 0;
+            g.pairEmittedDy = 0;
             if (windowsTouchViewer) {
               beginRemoteMagnify(g, distance);
             } else {
@@ -850,28 +1091,45 @@ export function installTouchInput({
           if (g.remoteMagnify) {
             changeRemoteMagnify(g, distance);
           } else {
-            if (g.pinchStartSpan > 0) zoom.zoomAt((g.pinchStartScale * distance) / g.pinchStartSpan, g.last, p, true);
+            // Provisional Android pinch decisions stay quiet until motion
+            // evidence commits them; parallel two-finger movement with an
+            // unchanged span must not call zoomAt (which can apply elastic
+            // panning in zoom.js).
+            const pinchActive = !androidTouchViewer || g.pairPinchLocked;
+            if (pinchActive && g.pinchStartSpan > 0 && Math.abs(distance - g.pinchStartSpan) > 0.5) {
+              zoom.zoomAt((g.pinchStartScale * distance) / g.pinchStartSpan, g.last, p, true);
+            }
             if (!g.direct) {
               clampCursorToViewport();
             }
+          }
+        } else if (androidTouchViewer) {
+          const wheelDx = ((g.pairOffsetDx || 0) - (g.pairEmittedDx || 0)) * ANDROID_WHEEL_SENSITIVITY;
+          const wheelDy = ((g.pairOffsetDy || 0) - (g.pairEmittedDy || 0)) * ANDROID_WHEEL_SENSITIVITY;
+          g.pairEmittedDx = g.pairOffsetDx || 0;
+          g.pairEmittedDy = g.pairOffsetDy || 0;
+          if (wheelDx || wheelDy) {
+            send({ type: 'wheel', ...state.pos, dx: -wheelDx, dy: -wheelDy, modifiers: modifiers() });
+            trackVelocity(g, wheelDx, wheelDy);
           }
         } else {
           send({ type: 'wheel', ...state.pos, dx: -dx, dy: -dy, modifiers: modifiers() });
           trackVelocity(g, dx, dy);
         }
       } else {
-        if (!g.moved && travel < (g.count === 1 ? 5 : 3)) return;
+        // Use cumulative travel for single-finger gestures so slow drags still
+        // cross the tap/drag threshold instead of being dropped per event.
+        if (!g.moved && !g.drag && travel < (g.count === 1 ? 5 : 3)
+            && !(g.count === 1 && totalTravel >= TAP_SLOP_PX)) return;
         if (!g.moved) clearTimeout(holdTimer);
-        if (g.count === 1 && !g.swiped) g.swiped = Math.hypot(p.x - g.start.x, p.y - g.start.y) >= PAIR_TAP_RADIUS;
+        if (g.count === 1 && !g.swiped) g.swiped = totalTravel >= PAIR_TAP_RADIUS;
         if (g.holdReady) {
           g.holdReady = false;
           g.drag = true;
           pressGestureButton(0, modifiers());
         }
         if (g.zoomArm) {
-          const totalDx = p.x - g.start.x;
-          const totalDy = p.y - g.start.y;
-          if (Math.hypot(totalDx, totalDy) < THUMB_ZOOM_ARM_SLOP_PX) return;
+          if (totalTravel < THUMB_ZOOM_ARM_SLOP_PX) return;
           g.zoomArm = false;
           if (Math.abs(totalDy) >= Math.abs(totalDx) * 0.7) {
             clearPendingTap();
@@ -915,7 +1173,7 @@ export function installTouchInput({
         const tapSlop = windowsTouchViewer && g.direct && g.count === 1
           ? DESKTOP_TOUCH_TAP_SLOP
           : TAP_SLOP_PX;
-        if (!g.moved && !g.drag && travel < tapSlop) return;
+        if (!g.moved && !g.drag && Math.max(travel, totalTravel) < tapSlop) return;
         if (g.desktopPending) {
           g.desktopPending = false;
           g.desktopPressed = true;
@@ -926,6 +1184,28 @@ export function installTouchInput({
           lastDesktopTouchTap = null;
         }
         if (!g.desktopPressed) clearTimeout(holdTimer);
+        if (androidTouchViewer && g.direct && g.count === 1 && !g.drag && g.target
+            && !zoom.isZoomed && zoom.keyboardInset <= 0 && totalTravel >= tapSlop) {
+          // Android wrapper: once a single direct finger moves past the tap
+          // slop, emit a real remote left-button drag starting at the original
+          // touch point (mouse down -> move -> up on release). This lets users
+          // grab and drag remote scrollbar thumbs / window edges naturally,
+          // while taps, double-taps, long-press right-clicks, two-finger scroll
+          // and pinch zoom keep their existing paths.
+          g.drag = true;
+          g.moved = true;
+          suppressedTap = null;
+          clearPendingTap();
+          state.pos = g.target;
+          pointer('move', 0, modifiers());
+          pointer('down', 0, modifiers());
+          const next = pointAt(p.x, p.y, true);
+          if (next) state.pos = next;
+          pointer('move', 0, modifiers());
+          g.last = p;
+          updateEdgeAutoPan();
+          return;
+        }
         // At 1x a single direct finger tracks the pointer absolutely instead of panning.
         const directTrack = g.direct && g.count === 1 && !g.drag && !zoom.isZoomed && zoom.keyboardInset <= 0;
         if (g.kind === 'pan' || (g.direct && !g.drag && !directTrack)) {
@@ -1050,6 +1330,9 @@ export function installTouchInput({
           }
         } else if (gesture.kind === 'pair') {
           if (performance.now() - gesture.startedAt < 600) clickGesture(2);
+        } else if (gesture.kind === 'scroll') {
+          // Sequential Android hold + second-finger landing without a drag:
+          // do not turn the release into an unintended click.
         } else {
           clickGesture(0);
         }

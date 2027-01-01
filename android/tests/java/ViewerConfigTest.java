@@ -107,6 +107,34 @@ public final class ViewerConfigTest {
         check(script.contains("androidUpload"), "Android upload button installed");
         check(script.contains("pickAndUploadFiles"), "upload picker bridge referenced");
         check(script.contains("cleanTopControls"), "upload button mounted in clean controls");
+        check(script.contains("tailremote-android-scroll-lock"), "scroll lock style injected");
+        check(script.contains("position:fixed!important"), "root body locked fixed");
+        check(script.contains("overflow:hidden!important"), "root overflow hidden");
+        check(script.contains("overscroll-behavior:none!important"), "root overscroll disabled");
+        check(script.contains("touch-action:none!important"), "root touch-action none");
+        check(script.contains("window.scrollTo(0,0)"), "root scroll reset guard");
+        check(script.contains("resetRootScroll"), "root scroll reset listener");
+        check(script.contains("touchmove"), "document touchmove capture guard");
+        check(script.contains("preventDefault"), "touchmove default prevented");
+        check(script.contains("gesturestart") && script.contains("gesturechange"),
+                "gesture default guards");
+        check(script.contains("isScrollableTarget"), "dialog/input scroll exceptions preserved");
+        check(script.contains("transferQueue") && script.contains("tqList"),
+                "transfer queue scroll whitelist present");
+        check(script.contains("getComputedStyle") && script.contains("overflowY")
+                && script.contains("scrollHeight") && script.contains("scrollWidth"),
+                "generic scrollable ancestor detection present");
+        check(script.contains("#stage.desktopView.actualPixels{overflow:auto!important;touch-action:auto!important"),
+                "actualPixels keeps overflow auto and touch-action auto");
+        check(script.contains("isSelectableTarget") && script.contains("closest('input,textarea,dialog')"),
+                "dialog text selection exempted");
+        check(script.contains("var rootLockTimer=setInterval(resetRootScroll,500)")
+                && script.contains("clearInterval(rootLockTimer)")
+                && script.contains("addEventListener('pagehide',stopRootLockTimer)")
+                && script.contains("addEventListener('beforeunload',stopRootLockTimer)"),
+                "root scroll timer cleaned up on pagehide/beforeunload");
+        check(script.contains("dragstart") && script.contains("selectstart"),
+                "drag/selection guards");
     }
 
     private static void testLocationRewrite() {

@@ -45,6 +45,7 @@ for (const file of [
   'android/app/src/main/res/values/styles.xml',
   'android/app/src/main/res/xml/data_extraction_rules.xml',
   'android/app/src/main/java/com/tailremote/viewer/MainActivity.java',
+  'android/app/src/main/java/com/tailremote/viewer/ScrollLockedWebView.java',
   'android/app/src/main/java/com/tailremote/viewer/ProxyServer.java',
   'android/app/src/main/java/com/tailremote/viewer/ViewerConfig.java',
   'android/app/src/main/java/com/tailremote/viewer/ConnectWatchPolicy.java',
@@ -67,6 +68,7 @@ const strings = read('android/app/src/main/res/values/strings.xml');
 const colors = read('android/app/src/main/res/values/colors.xml');
 const styles = read('android/app/src/main/res/values/styles.xml');
 const mainActivity = read('android/app/src/main/java/com/tailremote/viewer/MainActivity.java');
+const scrollLockedWebView = read('android/app/src/main/java/com/tailremote/viewer/ScrollLockedWebView.java');
 const proxyServer = read('android/app/src/main/java/com/tailremote/viewer/ProxyServer.java');
 const viewerConfig = read('android/app/src/main/java/com/tailremote/viewer/ViewerConfig.java');
 const connectPolicy = read('android/app/src/main/java/com/tailremote/viewer/ConnectWatchPolicy.java');
@@ -125,14 +127,57 @@ check(/onDestroy\(/.test(mainActivity) && /webView\.destroy\(\)/.test(mainActivi
 check(/LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES/.test(mainActivity), 'display cutout handling missing');
 
 // --- Layout / resources ---
-const ids = ['viewerRoot', 'webView', 'loginOverlay', 'logoView', 'inputPanel', 'hostInput',
+const ids = ['viewerRoot', 'loginBackgroundView', 'webView', 'loginOverlay', 'logoView', 'inputPanel', 'hostInput',
   'connectButton', 'statusLabel', 'poweredLabel', 'quitButton'];
 for (const id of ids) {
   check(new RegExp(`android:id="@\\+id/${id}"`).test(layout), `layout missing id ${id}`);
   check(new RegExp(`R\\.id\\.${id}\\b`).test(mainActivity), `MainActivity does not bind R.id.${id}`);
 }
-check(/<WebView/.test(layout), 'layout must contain WebView');
+check(/<com\.tailremote\.viewer\.ScrollLockedWebView/.test(layout),
+  'layout must use ScrollLockedWebView');
+check(!/<WebView\b/.test(layout), 'layout must not use a plain scrollable WebView');
+check(/android:overScrollMode="never"/.test(layout), 'WebView overScrollMode must be never in XML');
+check(/android:scrollbars="none"/.test(layout), 'WebView scrollbars must be none in XML');
+check(/android:nestedScrollingEnabled="false"/.test(layout),
+  'WebView nested scrolling must be disabled in XML');
 check(/@drawable\/login_background/.test(layout), 'login background drawable not referenced');
+const bgIndex = layout.indexOf('android:id="@+id/loginBackgroundView"');
+const bgStart = layout.lastIndexOf('<ImageView', bgIndex);
+const bgEnd = layout.indexOf('/>', bgIndex);
+const bgTag = bgIndex >= 0 && bgStart >= 0 && bgEnd > bgIndex ? layout.slice(bgStart, bgEnd + 2) : '';
+check(bgTag.length > 0
+  && /android:layout_width="match_parent"/.test(bgTag)
+  && /android:layout_height="match_parent"/.test(bgTag)
+  && /android:scaleType="fitXY"/.test(bgTag)
+  && /android:scaleX="1\.10"/.test(bgTag)
+  && /android:scaleY="1\.20"/.test(bgTag)
+  && /android:clickable="false"/.test(bgTag)
+  && /android:focusable="false"/.test(bgTag)
+  && /@drawable\/login_background/.test(bgTag)
+  && !/layout_margin|fitsSystemWindows/.test(bgTag),
+  'login background must be a non-clickable full-bleed ImageView that crops its transparent frame to the edges');
+const overlayTagMatch = layout.match(/<FrameLayout\s+[^>]*android:id="@\+id\/loginOverlay"[^>]*>/);
+const overlayTag = overlayTagMatch ? overlayTagMatch[0] : '';
+const webViewIndex = layout.indexOf('android:id="@+id/webView"');
+const overlayIndex = layout.indexOf('android:id="@+id/loginOverlay"');
+check(overlayTag.length > 0
+  && !/android:background="@drawable\/login_background"/.test(overlayTag)
+  && /android:clickable="true"/.test(overlayTag)
+  && /android:focusable="true"/.test(overlayTag)
+  && webViewIndex >= 0 && webViewIndex < bgIndex && bgIndex < overlayIndex,
+  'layer order must be webView -> loginBackgroundView -> clickable loginOverlay');
+const inputPanelTag = (layout.match(/<FrameLayout[\s\S]*?android:id="@\+id\/inputPanel"[\s\S]*?>/) || [''])[0];
+const connectButtonTag = (layout.match(/<ImageButton[\s\S]*?android:id="@\+id\/connectButton"[\s\S]*?\/>/) || [''])[0];
+const hostInputTag = (layout.match(/<EditText[\s\S]*?android:id="@\+id\/hostInput"[\s\S]*?\/>/) || [''])[0];
+check(/android:layout_width="240dp"/.test(inputPanelTag)
+  && /android:layout_height="44dp"/.test(inputPanelTag)
+  && /android:textSize="14sp"/.test(hostInputTag)
+  && /android:paddingEnd="50dp"/.test(hostInputTag)
+  && /android:layout_width="44dp"/.test(connectButtonTag)
+  && /android:layout_height="44dp"/.test(connectButtonTag)
+  && /android:padding="7\.5dp"/.test(connectButtonTag)
+  && !/android:layout_marginEnd/.test(connectButtonTag),
+  'default login input/button dimensions must be reduced in XML while button view stays 44dp with centered 29dp icon');
 check(/@drawable\/logo_large/.test(layout), 'logo drawable not referenced');
 check(/@drawable\/enter/.test(layout), 'enter drawable not referenced');
 check(/@drawable\/quit/.test(layout), 'quit drawable not referenced');
@@ -247,12 +292,86 @@ check(/enum State/.test(mainActivity) && /volatile State state/.test(mainActivit
   'state machine fields must be volatile');
 check(/failConnection\(int generation/.test(mainActivity)
   && /state != State\.CONNECTING/.test(mainActivity)
-  && /loginOverlay\.setVisibility\(View\.VISIBLE\)/.test(mainActivity),
-  'failConnection must be state guarded and restore the login overlay');
+  && /setLoginVisible\(true\)/.test(mainActivity)
+  && /loginOverlay\.setVisibility\(visibility\)/.test(mainActivity)
+  && /loginBackgroundView\.setVisibility\(visibility\)/.test(mainActivity),
+  'failConnection must be state guarded and restore the login overlay/background');
 check(/removeAllCookies\(cleared ->/.test(mainActivity)
   && mainActivity.indexOf('cookieManager.flush();') < mainActivity.indexOf('webView.loadUrl(url);')
   && mainActivity.indexOf('removeAllCookies(cleared ->') < mainActivity.indexOf('webView.loadUrl(url);'),
   'cookie clear must complete before loadUrl');
+check(/ScrollLockedWebView webView/.test(mainActivity), 'MainActivity must use ScrollLockedWebView');
+check(/webView\.setOverScrollMode\(View\.OVER_SCROLL_NEVER\)/.test(mainActivity)
+  && /webView\.setNestedScrollingEnabled\(false\)/.test(mainActivity)
+  && /webView\.setScrollContainer\(false\)/.test(mainActivity)
+  && /webView\.setHorizontalFadingEdgeEnabled\(false\)/.test(mainActivity)
+  && /webView\.setVerticalFadingEdgeEnabled\(false\)/.test(mainActivity),
+  'WebView native scroll/over-scroll lock missing');
+check(/settings\.setTextZoom\(100\)/.test(mainActivity), 'WebView text zoom lock missing');
+const insetsStart = mainActivity.indexOf('private WindowInsets handleWindowInsets');
+const insetsEnd = mainActivity.indexOf('private void configureWebView', insetsStart);
+const insetsMethod = insetsStart >= 0 && insetsEnd > insetsStart
+  ? mainActivity.slice(insetsStart, insetsEnd) : '';
+check(insetsMethod.length > 0
+  && /DisplayCutout/.test(insetsMethod)
+  && /getSafeInsetLeft/.test(insetsMethod) && /getSafeInsetTop/.test(insetsMethod)
+  && /getSafeInsetRight/.test(insetsMethod) && /getSafeInsetBottom/.test(insetsMethod)
+  && !/WindowInsets\.Type\.systemBars\(/.test(insetsMethod)
+  && !/getSystemWindowInset/.test(insetsMethod)
+  && !/getInsetsIgnoringVisibility/.test(insetsMethod),
+  'fullscreen insets must use display-cutout only (no system-bar/status-bar insets)');
+check(/lp\.setMargins\(0, 0, 0, imeBottom\)/.test(insetsMethod)
+  && /loginOverlay\.setPadding\(cutLeft, cutTop, cutRight, controlBottom\)/.test(insetsMethod)
+  && /Math\.max\(cutBottom, imeBottom\)/.test(insetsMethod)
+  && !/setMargins\(left, top, right, bottom\)/.test(mainActivity)
+  && /webView\.setPadding\(0, 0, 0, 0\)/.test(mainActivity),
+  'WebView must be full-bleed (top/left/right zero, only IME bottom margin); login controls use cutout/IME padding');
+check(/setDecorFitsSystemWindows\(false\)/.test(mainActivity)
+  && /WindowInsets\.Type\.ime\(\)/.test(insetsMethod)
+  && /WindowInsets\.CONSUMED/.test(insetsMethod)
+  && /setLoginVisible\(false\)/.test(mainActivity)
+  && /setLoginVisible\(true\)/.test(mainActivity),
+  'edge-to-edge decorFitsSystemWindows=false + manual IME inset handling missing');
+check(/private void handleFirstFrame[\s\S]{0,900}setLoginVisible\(false\)[\s\S]{0,250}webView\.setVisibility\(View\.VISIBLE\)/.test(mainActivity)
+  && /private void failConnection[\s\S]{0,1100}setLoginVisible\(true\)/.test(mainActivity)
+  && /private void cancelConnect[\s\S]{0,1100}setLoginVisible\(true\)/.test(mainActivity)
+  && /private void returnToLogin[\s\S]{0,1300}setLoginVisible\(true\)/.test(mainActivity)
+  && /failConnection\(generation,\s*getString\(R\.string\.status_timeout\), TONE_ERROR\)/.test(mainActivity),
+  'login background/overlay must stay visible while connecting/failing/timing out and hide only on first frame');
+check(/inputW = Math\.min\(dp\(340, density\)/.test(mainActivity)
+  && /Math\.max\(dp\(220, density\), \(int\) \(w \* 0\.28f\)\)/.test(mainActivity)
+  && /int inputH = dp\(44, density\);/.test(mainActivity)
+  && /int visualInputH = tiny \? dp\(34, density\) : compact \? dp\(38, density\) : dp\(44, density\);/.test(mainActivity)
+  && /new InsetDrawable\(inputBg, 0, verticalInset, 0, verticalInset\)/.test(mainActivity)
+  && /inputLp\.height = inputH;/.test(mainActivity)
+  && /buttonIconSize = tiny \? dp\(22, density\) : compact \? dp\(24, density\) : dp\(29, density\)/.test(mainActivity)
+  && /hostInput\.setTextSize\(TypedValue\.COMPLEX_UNIT_SP, tiny \? 12f : compact \? 13f : 14f\)/.test(mainActivity),
+  'login input/button must be visibly smaller with responsive text sizing');
+check(/connectLp\.width = inputH;/.test(mainActivity)
+  && /connectLp\.height = inputH;/.test(mainActivity)
+  && /connectLp\.setMarginEnd\(0\);/.test(mainActivity)
+  && /int buttonPad = Math\.max\(0, \(inputH - buttonIconSize\) \/ 2\);/.test(mainActivity)
+  && /connectButton\.setPadding\(buttonPad, buttonPad, buttonPad, buttonPad\);/.test(mainActivity)
+  && !/TouchDelegate/.test(mainActivity)
+  && !/setTouchDelegate/.test(mainActivity),
+  'button view itself must stay 44x44dp with centered 29/24/22dp icon via symmetric padding (no clamped TouchDelegate)');
+check(!/buttonSize|buttonEnd|buttonPadY/.test(mainActivity),
+  'old 34/28/26dp icon/right-inset variables must be removed');
+check(inputPanelTag.length > 0 && /android:layout_height="44dp"/.test(inputPanelTag),
+  'inputPanel touch height must stay 44dp in every mode');
+const webViewTag = (layout.match(/<com\.tailremote\.viewer\.ScrollLockedWebView[\s\S]*?\/>/) || [''])[0];
+check(webViewTag.length > 0 && !/android:layout_margin/.test(webViewTag)
+  && !/fitsSystemWindows/.test(layout),
+  'fullscreen WebView/layout must not declare margins or fitsSystemWindows');
+check(/class ScrollLockedWebView extends WebView/.test(scrollLockedWebView)
+  && /setOverScrollMode\(OVER_SCROLL_NEVER\)/.test(scrollLockedWebView)
+  && /setNestedScrollingEnabled\(false\)/.test(scrollLockedWebView)
+  && /requestDisallowInterceptTouchEvent\(true\)/.test(scrollLockedWebView)
+  && /onOverScrolled\(0, 0, true, true\)/.test(scrollLockedWebView)
+  && /public void scrollTo\(int x, int y\)/.test(scrollLockedWebView)
+  && /super\.scrollTo\(0, 0\)/.test(scrollLockedWebView)
+  && /public void computeScroll\(\)/.test(scrollLockedWebView),
+  'ScrollLockedWebView native scroll lock incomplete');
 check(/setDownloadListener/.test(mainActivity), 'WebView DownloadListener missing');
 check(/startDownload\(/.test(mainActivity) && /saveDownload\(/.test(mainActivity)
   && /MediaStore\.Downloads/.test(mainActivity) && /getExternalFilesDir/.test(mainActivity),
@@ -340,12 +459,192 @@ check(/window\.__TAILREMOTE_WINDOWS_VIEWER__ === true/.test(webApp), 'Windows wr
 check(/window\.__TAILREMOTE_ANDROID_VIEWER__/.test(webApp), 'Android flag missing in web app');
 check(/const windowsTouchViewer =\s*\n\s*touchViewer &&\s*\n\s*\(window\.__TAILREMOTE_WINDOWS_VIEWER__ === true \|\|/.test(webApp),
   'Android flag must not enable Windows-specific touch timing');
-check(!/windowsTouchViewer =[\s\S]{0,200}ANDROID_VIEWER/.test(webApp),
-  'Android must keep mobile gesture-first touch path');
+const windowsTouchExpr = (webApp.split('const windowsTouchViewer =')[1] || '').split(';')[0];
+check(!/ANDROID_VIEWER/.test(windowsTouchExpr),
+  'Windows touch timing expression must not include the Android wrapper flag');
+const webInput = read('web/input.js');
+const webInputTouch = read('web/input-touch.js');
+const inputTouchTests = read('tests/input-touch.test.mjs');
+check(/const wrapperAndroid = window\.__TAILREMOTE_ANDROID_VIEWER__ === true;/.test(webApp)
+  && /const touchViewer =\s*wrapperAndroid \|\|/.test(webApp)
+  && /const androidTouchViewer = wrapperAndroid;/.test(webApp),
+  'Android wrapper marker must authoritatively enable touch mode and androidTouchViewer');
+check(/installInput\(\{[\s\S]{0,200}androidTouchViewer,/.test(webApp),
+  'app.js must pass androidTouchViewer to installInput');
+check(/export function installInput\(\{[^}]*androidTouchViewer = false/.test(webInput)
+  && /installTouchInput\(\{[\s\S]{0,300}androidTouchViewer,/.test(webInput),
+  'input.js must forward androidTouchViewer to installTouchInput');
+check(/export function installTouchInput\(\{[\s\S]{0,240}androidTouchViewer = false/.test(webInputTouch),
+  'installTouchInput must accept androidTouchViewer');
+check(/const totalTravel = Math\.hypot\(totalDx, totalDy\)/.test(webInputTouch)
+  && /travel < \(g\.count === 1 \? 5 : 3\)[\s\S]{0,160}totalTravel >= TAP_SLOP_PX/.test(webInputTouch)
+  && /Math\.max\(travel, totalTravel\) < tapSlop/.test(webInputTouch),
+  'Android drag must use cumulative travel threshold for slow drags');
+check(/if \(androidTouchViewer && g\.direct && g\.count === 1 && !g\.drag && g\.target[\s\S]{0,1200}g\.drag = true;[\s\S]{0,700}pointer\('move', 0, modifiers\(\)\);[\s\S]{0,160}pointer\('down', 0, modifiers\(\)\);[\s\S]{0,260}pointer\('move', 0, modifiers\(\)\);/.test(webInputTouch),
+  'Android single-finger drag must emit remote left down/move/up sequence');
+check(/desktopPending/.test(webInputTouch) && /windowsTouchViewer/.test(webInputTouch),
+  'Windows touch timing path must remain present');
+check(/Android single-finger drag emits mousedown/.test(inputTouchTests)
+  && /Android long press without movement still emits a right click/.test(inputTouchTests)
+  && /Android double tap still emits two left clicks/.test(inputTouchTests)
+  && /Android pair landing classification separates simultaneous pinch from sequential scroll/.test(inputTouchTests)
+  && /Android pair motion classifier separates anchored drag, pinch and ambiguous parallel movement/.test(inputTouchTests)
+  && /Android quick sequential hold \+ second finger drag scrolls across all human landing intervals/.test(inputTouchTests)
+  && /Android merged\/batched two-touch start with anchored drag still scrolls/.test(inputTouchTests)
+  && /Android quick sequential outward second-finger drag with anchor jitter stays scroll/.test(inputTouchTests)
+  && /Android quick sequential slow 3px second-finger steps still accumulate full wheel distance/.test(inputTouchTests)
+  && /Android delayed touchstart \(>180ms\) followed by real two-finger spread still pinches/.test(inputTouchTests)
+  && /Android simultaneous two-finger spread zooms locally and never emits wheel/.test(inputTouchTests)
+  && /Android simultaneous two-finger parallel fast drag is not misclassified as scroll/.test(inputTouchTests)
+  && /Android sequential hold \+ second finger drag scrolls at arbitrary position and ignores anchor jitter/.test(inputTouchTests)
+  && /Android sequential second finger horizontal drag emits horizontal wheel/.test(inputTouchTests)
+  && /Android sequential outward second-finger drag stays scroll/.test(inputTouchTests)
+  && /Android sequential pair release without drag emits no unintended click/.test(inputTouchTests),
+  'Android touch input gesture semantics regression tests missing');
+check(exists('android/tests/remote_drag_browser_test.mjs'),
+  'remote drag browser simulation test missing');
+check(/scrollbar|滚动条/i.test(readme) && /left-button|左键|mousedown/i.test(readme),
+  'README must document Android remote drag mapping');
+check(/export const ANDROID_WHEEL_SENSITIVITY = 2\.0;/.test(webInputTouch)
+  && /export const PAIR_PINCH_LANDING_WINDOW_MS = 180;/.test(webInputTouch)
+  && /export function classifyPairLandingMode/.test(webInputTouch)
+  && /export const ANDROID_PAIR_ANCHOR_MIN_PX = 8;/.test(webInputTouch)
+  && /export const ANDROID_PAIR_ANCHOR_FLOOR_PX = 6;/.test(webInputTouch)
+  && /export const ANDROID_PAIR_ANCHOR_FAST_LOCK_PX = 20;/.test(webInputTouch)
+  && /export const ANDROID_PAIR_PINCH_MIN_SPREAD_PX = 10;/.test(webInputTouch)
+  && /export const ANDROID_PAIR_PINCH_FAST_SPREAD_PX = 36;/.test(webInputTouch)
+  && /export function classifyAndroidPairMotion/.test(webInputTouch)
+  && /function scrollDragOffset/.test(webInputTouch)
+  && /function pairFingerMoves/.test(webInputTouch)
+  && /function resolveAndroidPairMotion/.test(webInputTouch)
+  && /function lockAndroidPairScroll/.test(webInputTouch)
+  && /pairScrollStart/.test(webInputTouch)
+  && /pairLandingHint/.test(webInputTouch)
+  && /pairLaterStart/.test(webInputTouch)
+  && /pairPinchLocked/.test(webInputTouch)
+  && /gesture\.pairLandingHint = landingMode;/.test(webInputTouch)
+  && /gesture\.kind = 'pinch';/.test(webInputTouch)
+  && /if \(androidTouchViewer && g\.kind === 'pinch' && !g\.pairPinchLocked\)/.test(webInputTouch)
+  && /const pinchActive = !androidTouchViewer \|\| g\.pairPinchLocked;/.test(webInputTouch)
+  && /Math\.abs\(distance - g\.pinchStartSpan\) > 0\.5/.test(webInputTouch)
+  && /zoom\.zoomAt\(\(g\.pinchStartScale \* distance\) \/ g\.pinchStartSpan, g\.last, p, true\)/.test(webInputTouch)
+  && /g\.pairOffsetDx/.test(webInputTouch) && /g\.pairOffsetDy/.test(webInputTouch)
+  && /g\.pairEmittedDx/.test(webInputTouch) && /g\.pairEmittedDy/.test(webInputTouch)
+  && /\(g\.pairOffsetDx \|\| 0\) - \(g\.pairEmittedDx \|\| 0\)\) \* ANDROID_WHEEL_SENSITIVITY/.test(webInputTouch)
+  && /\(g\.pairOffsetDy \|\| 0\) - \(g\.pairEmittedDy \|\| 0\)\) \* ANDROID_WHEEL_SENSITIVITY/.test(webInputTouch),
+  'Android pair motion resolver/scroll finger offset/wheel sensitivity missing');
+check(/else \{\s*send\(\{ type: 'wheel', \.\.\.state\.pos, dx: -dx, dy: -dy, modifiers: modifiers\(\) \}\);\s*trackVelocity\(g, dx, dy\);\s*\}/.test(webInputTouch),
+  'non-Android two-finger wheel sensitivity path must remain unchanged');
+check(/Android sequential anchored drag gives 4x sensitivity and consistent up\/down direction/.test(inputTouchTests)
+  && /Android slow small-step sequential drag accumulates to the same wheel distance/.test(inputTouchTests)
+  && /Android sequential parallel drag is 2x more sensitive than non-Android baseline/.test(inputTouchTests)
+  && /Windows\/non-Android two-finger wheel sensitivity remains unchanged/.test(inputTouchTests),
+  'Android wheel sensitivity/direction/accumulation/Windows isolation tests missing');
+const remoteDragBrowser = read('android/tests/remote_drag_browser_test.mjs');
+check(/sequential parallel 50px drag expected ~100 wheel dy/.test(remoteDragBrowser)
+  && /anchored 60px second-finger drag expected ~120 wheel dy/.test(remoteDragBrowser)
+  && /anchor jitter must not emit wheel/.test(remoteDragBrowser)
+  && /quick \(<180ms\) two-finger landing must pinch zoom/.test(remoteDragBrowser)
+  && /slow \(>180ms\) sequential outward drag must not pinch zoom/.test(remoteDragBrowser)
+  && /Real-human landing intervals \(50\/100\/180\/250\/400ms\)/.test(remoteDragBrowser)
+  && /landing anchored drag expected ~120 wheel dy/.test(remoteDragBrowser)
+  && /batched anchored drag expected ~120 wheel dy/.test(remoteDragBrowser)
+  && /anchor jitter alone must not scroll/.test(remoteDragBrowser)
+  && /late second landing \+ real spread must still pinch zoom/.test(remoteDragBrowser)
+  && /simultaneous two-finger parallel drag must not emit wheel/.test(remoteDragBrowser)
+  && /simultaneous pinch must not emit wheel/.test(remoteDragBrowser)
+  && /anchoredWheel\.length >= 4/.test(remoteDragBrowser),
+  'browser CDP test must cover landing intervals, batching, anchor jitter, pinch-vs-scroll and wheel sensitivity');
+check(/ANDROID_WHEEL_SENSITIVITY|2x|4x|2 倍|4 倍/i.test(readme)
+  && /wheel|滚轮/i.test(readme)
+  && /PAIR_PINCH_LANDING_WINDOW_MS/.test(readme)
+  && /full-bleed|铺满|空白/i.test(readme),
+  'README must document wheel sensitivity, landing semantics and fullscreen full-bleed fix');
+check(exists('android/tests/real_zoom_browser_test.mjs'),
+  'real zoom.js pinch/parallel-drag browser test missing');
+const realZoomBrowser = read('android/tests/real_zoom_browser_test.mjs');
+check(/parallel unchanged-span drag must not call zoomAt/.test(realZoomBrowser)
+  && /parallel drag moved local frame elastically/.test(realZoomBrowser)
+  && /parallel drag left settled frame displaced/.test(realZoomBrowser)
+  && /real pinch spread did not call zoomAt/.test(realZoomBrowser)
+  && /real pinch spread did not scale up/.test(realZoomBrowser)
+  && /real pinch did not enlarge frame/.test(realZoomBrowser),
+  'real zoom.js browser test must assert no elastic pan on unchanged span and normal pinch zoom');
+check(/real_zoom_browser_test\.mjs/.test(readme)
+  && /webView → loginBackgroundView → loginOverlay/.test(readme)
+  && /above\*\* the WebView/.test(readme)
+  && /44×44/.test(readme)
+  && /29\/24\/22 dp/.test(readme)
+  && /centered/.test(readme)
+  && /50\/100\/180\/250\/400 ms/.test(readme)
+  && /motion overrides landing timing/i.test(readme),
+  'README must document layer order, centered 29/24/22dp icon in 44x44 target and motion-based landing semantics');
 check(/id="screen"/.test(read('web/index.html')), 'web index screen video missing');
 check(/id="endRemote"/.test(read('web/index.html')), 'web endRemote button missing');
 check(/androidUpload/.test(viewerConfig) && /pickAndUploadFiles/.test(viewerConfig),
   'Android upload button/bridge not injected');
+check(/tailremote-android-scroll-lock/.test(viewerConfig)
+  && /position:fixed!important/.test(viewerConfig)
+  && /overflow:hidden!important/.test(viewerConfig)
+  && /overscroll-behavior:none!important/.test(viewerConfig)
+  && /touch-action:none!important/.test(viewerConfig),
+  'Android injected CSS root scroll lock missing');
+check(/window\.scrollTo\(0,0\)/.test(viewerConfig)
+  && /resetRootScroll/.test(viewerConfig)
+  && /addEventListener\('touchmove'/.test(viewerConfig)
+  && /passive:false,capture:true/.test(viewerConfig)
+  && /gesturestart/.test(viewerConfig) && /dragstart/.test(viewerConfig)
+  && /selectstart/.test(viewerConfig),
+  'Android injected JS root scroll/touch/gesture lock missing');
+check(/#stage\.desktopView\.actualPixels\{overflow:auto!important;touch-action:auto!important/.test(viewerConfig)
+  && viewerConfig.indexOf('#stage.desktopView.actualPixels') > viewerConfig.indexOf('#stage{position:absolute'),
+  'actualPixels stage must override lock with overflow:auto + touch-action:auto');
+check(/st\.classList\.contains\('actualPixels'\)/.test(viewerConfig),
+  'resetRootScroll must keep actualPixels exception');
+check(/transferQueue/.test(viewerConfig) && /tqList/.test(viewerConfig)
+  && /getComputedStyle\(el\)/.test(viewerConfig)
+  && /overflowY/.test(viewerConfig) && /overflowX/.test(viewerConfig)
+  && /scrollHeight>el\.clientHeight/.test(viewerConfig)
+  && /scrollWidth>el\.clientWidth/.test(viewerConfig),
+  'generic scrollable ancestor detection and transferQueue/tqList whitelist missing');
+check(/el\.closest\('dialog,input,textarea,select,#toolbar,#revealBar,#mouseDock'\)/.test(viewerConfig),
+  'dialog/input/toolbar scroll exceptions missing');
+check(/function isSelectableTarget/.test(viewerConfig)
+  && /closest\('input,textarea,dialog'\)/.test(viewerConfig)
+  && /selectstart'[\s\S]{0,160}isSelectableTarget/.test(viewerConfig),
+  'selectstart must exempt dialog/input/textarea but keep stage locked');
+check(/var rootLockTimer=setInterval\(resetRootScroll,500\)/.test(viewerConfig)
+  && /clearInterval\(rootLockTimer\)/.test(viewerConfig)
+  && /addEventListener\('pagehide',stopRootLockTimer\)/.test(viewerConfig)
+  && /addEventListener\('beforeunload',stopRootLockTimer\)/.test(viewerConfig),
+  'root scroll reset timer must be stored and cleared on pagehide/unload');
+check(/setTextZoom\(100\)/.test(mainActivity)
+  && /font scaling/.test(mainActivity),
+  'textZoom=100 must be documented with its reason');
+check(/setTextZoom\(100\)/.test(readme) && /soft keyboard|软键盘/i.test(readme)
+  && /accessibility/i.test(readme),
+  'README must note textZoom reason and device verification for keyboard/dialog/accessibility scroll');
+check(exists('android/tests/scroll_lock_browser_test.mjs'),
+  'browser simulation test missing');
+check(readmeIncludesRootLockFix(readme), 'README must document the screen/window scroll lock fix');
+// Syntax-check the injected inline script reconstructed from ViewerConfig.java.
+const injectedScript = extractInjectedScript(viewerConfig);
+if (injectedScript === null) {
+  check(false, 'could not reconstruct injected script from ViewerConfig.java');
+} else {
+  const scriptMatch = injectedScript.match(/<script>([\s\S]*)<\/script>/);
+  check(Boolean(scriptMatch), 'injected marker must contain a <script> block');
+  if (scriptMatch) {
+    try {
+      new Function(scriptMatch[1]);
+      check(true, 'injected JS syntax valid');
+    } catch (err) {
+      check(false, `injected JS syntax invalid: ${err.message}`);
+    }
+  }
+  check(/<style id="tailremote-android-scroll-lock">/.test(injectedScript),
+    'injected marker must include scroll lock style');
+}
 check(/onEndSessionFallback/.test(viewerConfig) && /},1500\)/.test(viewerConfig),
   'end-session bridge fallback must be delayed behind return POST');
 check(!/\.onEndSession\)/.test(viewerConfig), 'end-session bridge must not fire immediately');
@@ -376,6 +675,68 @@ check(/include ':app'/.test(settingsGradle), 'app module not included');
 check(exists('android/gradlew') || exists('android/gradlew.bat'),
   'Gradle wrapper scripts missing (run from android/)');
 check(exists('android/gradle/wrapper/gradle-wrapper.properties'), 'gradle-wrapper.properties missing');
+
+function decodeJavaString(raw) {
+  try {
+    return JSON.parse('"' + raw + '"');
+  } catch {
+    return raw;
+  }
+}
+
+function extractInjectedScript(javaSource) {
+  const start = javaSource.indexOf('public static String buildInjectionScript');
+  const end = javaSource.indexOf('public static String credentialsInconsistentMessage', start);
+  if (start < 0 || end < 0) return null;
+  const body = javaSource.slice(start, end);
+  const consts = {};
+  for (const match of javaSource.matchAll(/public static final String (\w+)\s*=\s*"((?:[^"\\]|\\.)*)"/g)) {
+    consts[match[1]] = decodeJavaString(match[2]);
+  }
+  const vars = {
+    safeToken: '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef',
+  };
+  let output = '';
+  let search = 0;
+  while (true) {
+    const index = body.indexOf('.append(', search);
+    if (index < 0) break;
+    let cursor = index + '.append('.length;
+    const argStart = cursor;
+    let depth = 1;
+    let inString = false;
+    let escaped = false;
+    for (; cursor < body.length; cursor++) {
+      const ch = body[cursor];
+      if (inString) {
+        if (escaped) escaped = false;
+        else if (ch === '\\') escaped = true;
+        else if (ch === '"') inString = false;
+      } else if (ch === '"') {
+        inString = true;
+      } else if (ch === '(') {
+        depth++;
+      } else if (ch === ')') {
+        depth--;
+        if (depth === 0) break;
+      }
+    }
+    const arg = body.slice(argStart, cursor).trim();
+    if (arg.startsWith('"') && arg.endsWith('"')) {
+      output += decodeJavaString(arg.slice(1, -1));
+    } else if (Object.prototype.hasOwnProperty.call(consts, arg)) {
+      output += consts[arg];
+    } else if (Object.prototype.hasOwnProperty.call(vars, arg)) {
+      output += vars[arg];
+    }
+    search = cursor + 1;
+  }
+  return output;
+}
+
+function readmeIncludesRootLockFix(text) {
+  return /ScrollLockedWebView|overscroll-behavior|viewport lock|屏幕.*固定/i.test(text);
+}
 
 if (failures.length) {
   console.error(`Android static checks FAILED (${failures.length} of ${checks}):`);

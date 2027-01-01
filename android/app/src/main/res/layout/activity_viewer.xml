@@ -6,18 +6,34 @@
     android:layout_height="match_parent"
     android:keepScreenOn="true">
 
-    <WebView
+    <com.tailremote.viewer.ScrollLockedWebView
         android:id="@+id/webView"
         android:layout_width="match_parent"
         android:layout_height="match_parent"
         android:background="#000000"
+        android:nestedScrollingEnabled="false"
+        android:overScrollMode="never"
+        android:scrollbars="none"
         android:visibility="gone" />
+
+    <ImageView
+        android:id="@+id/loginBackgroundView"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:clickable="false"
+        android:contentDescription="@null"
+        android:focusable="false"
+        android:focusableInTouchMode="false"
+        android:importantForAccessibility="no"
+        android:scaleType="fitXY"
+        android:scaleX="1.10"
+        android:scaleY="1.20"
+        android:src="@drawable/login_background" />
 
     <FrameLayout
         android:id="@+id/loginOverlay"
         android:layout_width="match_parent"
         android:layout_height="match_parent"
-        android:background="@drawable/login_background"
         android:clickable="true"
         android:focusable="true"
         android:focusableInTouchMode="true">
@@ -34,8 +50,8 @@
 
         <FrameLayout
             android:id="@+id/inputPanel"
-            android:layout_width="340dp"
-            android:layout_height="56dp"
+            android:layout_width="240dp"
+            android:layout_height="44dp"
             android:layout_gravity="top|center_horizontal"
             android:layout_marginTop="200dp"
             android:background="@drawable/login_input_bg"
@@ -53,22 +69,22 @@
                 android:importantForAutofill="no"
                 android:inputType="textUri"
                 android:maxLines="1"
-                android:paddingStart="18dp"
-                android:paddingEnd="58dp"
+                android:paddingStart="14dp"
+                android:paddingEnd="50dp"
                 android:singleLine="true"
                 android:textColor="@color/login_text"
                 android:textColorHint="@color/login_hint"
-                android:textSize="16sp"
+                android:textSize="14sp"
                 tools:targetApi="o" />
 
             <ImageButton
                 android:id="@+id/connectButton"
-                android:layout_width="42dp"
-                android:layout_height="42dp"
+                android:layout_width="44dp"
+                android:layout_height="44dp"
                 android:layout_gravity="end|center_vertical"
-                android:layout_marginEnd="7dp"
                 android:background="?android:attr/selectableItemBackgroundBorderless"
                 android:contentDescription="@string/login_connect"
+                android:padding="7.5dp"
                 android:scaleType="fitCenter"
                 android:src="@drawable/enter" />
         </FrameLayout>
