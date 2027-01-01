@@ -14,3 +14,8 @@ android/local.properties
 android/.idea/
 android/*.iml
 android/captures/
+*.jks
+*.keystore
+*.p12
+signing.properties
+keystore.properties

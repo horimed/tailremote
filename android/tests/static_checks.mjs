@@ -738,6 +738,25 @@ function readmeIncludesRootLockFix(text) {
   return /ScrollLockedWebView|overscroll-behavior|viewport lock|屏幕.*固定/i.test(text);
 }
 
+// --- Release signing must stay external to the repository ---
+const releaseGradle = read('android/app/build.gradle');
+check(/TAILREMOTE_ANDROID_SIGNING_PROPERTIES/.test(releaseGradle)
+  && /\.tailremote\/android-release\/signing\.properties/.test(releaseGradle)
+  && /hasReleaseSigning/.test(releaseGradle)
+  && /signingConfig signingConfigs\.release/.test(releaseGradle)
+  && !/storePassword\s*=\s*['"][^'"]+['"]/.test(releaseGradle)
+  && !/keyPassword\s*=\s*['"][^'"]+['"]/.test(releaseGradle),
+  'release signing must load external gitignored properties without hardcoded secrets');
+const gitignore = read('.gitignore');
+check(/\*\.jks/.test(gitignore) && /\*\.keystore/.test(gitignore) && /signing\.properties/.test(gitignore)
+  && /keystore\.properties/.test(gitignore),
+  'keystores/signing properties must be git-ignored');
+check(/### Release signing/.test(readme)
+  && /TAILREMOTE_ANDROID_SIGNING_PROPERTIES/.test(readme)
+  && /app-release\.apk/.test(readme)
+  && /app-release-unsigned\.apk/.test(readme),
+  'README must document release signing workflow');
+
 if (failures.length) {
   console.error(`Android static checks FAILED (${failures.length} of ${checks}):`);
   for (const failure of failures) console.error(`  - ${failure}`);

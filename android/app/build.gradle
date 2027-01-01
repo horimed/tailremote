@@ -2,6 +2,23 @@ plugins {
     id 'com.android.application'
 }
 
+// Release signing credentials are intentionally kept outside the repository.
+// Set TAILREMOTE_ANDROID_SIGNING_PROPERTIES to a Java properties file, or use
+// the default ~/.tailremote/android-release/signing.properties.
+// Required properties: storeFile, storePassword, keyAlias, keyPassword.
+def signingPropsPath = System.getenv('TAILREMOTE_ANDROID_SIGNING_PROPERTIES')
+def signingPropsFile = signingPropsPath
+        ? file(signingPropsPath)
+        : new File(System.getProperty('user.home'), '.tailremote/android-release/signing.properties')
+def releaseSigningProps = new Properties()
+def hasReleaseSigning = false
+if (signingPropsFile.isFile()) {
+    signingPropsFile.withInputStream { stream -> releaseSigningProps.load(stream) }
+    hasReleaseSigning = ['storeFile', 'storePassword', 'keyAlias', 'keyPassword'].every { key ->
+        releaseSigningProps.getProperty(key)?.trim()
+    }
+}
+
 android {
     namespace 'com.tailremote.viewer'
     compileSdk 35
@@ -14,8 +31,27 @@ android {
         versionName '1.0.0'
     }
 
+    signingConfigs {
+        if (hasReleaseSigning) {
+            release {
+                def rawStore = releaseSigningProps.getProperty('storeFile').trim()
+                def store = new File(rawStore)
+                if (!store.isAbsolute()) {
+                    store = new File(signingPropsFile.parentFile, rawStore)
+                }
+                storeFile store
+                storePassword releaseSigningProps.getProperty('storePassword').trim()
+                keyAlias releaseSigningProps.getProperty('keyAlias').trim()
+                keyPassword releaseSigningProps.getProperty('keyPassword').trim()
+            }
+        }
+    }
+
     buildTypes {
         release {
+            if (hasReleaseSigning) {
+                signingConfig signingConfigs.release
+            }
             minifyEnabled false
             proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
         }

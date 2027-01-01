@@ -31,7 +31,7 @@ The controlled computer still runs the normal TailRemote host in Direct mode. Li
 - **Desktop drag-and-drop** of files onto the viewer is a browser/desktop behavior and is not available in Android WebView; use the injected `上传` button (or web file inputs) for uploads and the clipboard file download toast/links for downloads.
 - **Clipboard**: text paste/clipboard sync follows the web viewer's WebView capabilities (`navigator.clipboard` availability varies by Android WebView/OEM); local file drag-and-drop is desktop-only.
 - **Runtime device verification** was not possible in the development environment (no physical Android device or emulator attached). The APK and tests below are provided for owner/device verification; untested on-device paths include real WebRTC video/audio (HEVC/H.264), CookieManager/Origin/Host forwarding against a live host, touch/soft-keyboard coordinate mapping, cutout/IME layout across devices, wrong-code behavior against a live host, and actual file download/upload/list handling. See the verification section for the checks that were executed.
-- **Release packaging**: release signing, minification and bundling `LICENSE`/`THIRD_PARTY_LICENSES.md` into the APK are follow-up work; the debug APK is intended for testing.
+- **Release packaging**: release signing is supported via an external signing properties file outside the repository (see Release signing below); minification and bundling `LICENSE`/`THIRD_PARTY_LICENSES.md` into the APK remain follow-up work. Without signing credentials `assembleRelease` still builds but produces `app-release-unsigned.apk`.
 - `targetSdk 34` is used; upgrading to future targets (Android 16 / target 36) may change large-screen orientation behavior and needs renewed device validation.
 
 ## Project layout
@@ -96,7 +96,20 @@ cd android
 .\gradlew.bat assembleDebug
 ```
 
-The debug APK is written to `android/app/build/outputs/apk/debug/app-debug.apk`. To build a release APK, configure your signing key and run `./gradlew assembleRelease`.
+The debug APK is written to `android/app/build/outputs/apk/debug/app-debug.apk`.
+
+### Release signing
+
+Release signing credentials are read from an external Java properties file and are never stored in the repository (keystores/properties are git-ignored). By default the build reads `~/.tailremote/android-release/signing.properties`; set `TAILREMOTE_ANDROID_SIGNING_PROPERTIES` to override the path. Required keys:
+
+```properties
+storeFile=tailremote-release.keystore
+storePassword=...
+keyAlias=tailremote-release
+keyPassword=...
+```
+
+`storeFile` may be absolute or relative to the properties file. With credentials present, `./gradlew assembleRelease` (or `gradlew.bat assembleRelease`) writes the signed `android/app/build/outputs/apk/release/app-release.apk`; verify it with `apksigner verify --verbose --print-certs <apk>`. Without credentials the release task still succeeds but emits `app-release-unsigned.apk`. Back up the keystore and properties file securely: losing them prevents installing future updates over an existing installation.
 
 ### Verification without an Android SDK/device
 
